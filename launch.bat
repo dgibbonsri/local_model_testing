@@ -1,22 +1,23 @@
 @echo off
-rem Model Performance Sweep - Windows launcher
-rem Opens the GUI launcher; run it to pick models, options, and start the sweep.
+rem Updated Windows launcher: ensures Python 3 is on PATH and captures errors.
 setlocal
 set "DIR=%~dp0"
 cd /d "%DIR%"
 
-where py >nul 2>nul && (
-    py -3 launcher.py
-    goto :end
-)
-where python >nul 2>nul && (
-    python launcher.py
-    goto :end
+rem Check for python
+where python >nul 2>nul || (
+    echo ERROR: Python 3 was not found on PATH.
+    echo Install Python 3 ^(https://www.python.org/downloads/^) or add it to PATH, then run this again.
+    pause
+    exit /b 1
 )
 
-echo ERROR: Python 3 was not found on PATH.
-echo Install Python 3 (https://www.python.org/downloads/) or add it to PATH, then run this again.
-pause
+rem Run the module, capture any exception output
+python launcher.py || (
+    echo ERROR: Failed to launch the GUI.
+    pause
+    exit /b 1
+)
 
 :end
 endlocal

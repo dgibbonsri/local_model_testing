@@ -42,7 +42,8 @@ def _sanity_check(prompt_id: str, text: str) -> tuple[bool, str]:
 def run_model(host: str, model: ModelInfo, runs: int = 3,
               timeout: float = 180.0,
               prompt_filter: set[str] | None = None,
-              verbose: bool = False) -> dict:
+              verbose: bool = False,
+              smartness: bool = False) -> dict:
     result = {
         "model": model.name,
         "family": model.family,
@@ -55,9 +56,18 @@ def run_model(host: str, model: ModelInfo, runs: int = 3,
         "warmup_ms": None,
         "prompts": [],
         "error": None,
+        "smartness": None,
     }
 
-    # Warmup: uncounted single short call to force load
+    # Run smartness tests if requested
+    if smartness:
+        try:
+            from .smartness_tests import SMARTNESS_TESTS
+            result["smartness"] = run_smartness(host, model, SMARTNESS_TESTS, timeout=timeout, verbose=verbose)
+        except Exception as e:
+            result["smartness"] = {
+                "error": f"smartness test failed: {e}"
+            }
     try:
         warm = generate(host, model.name, "Hi.", timeout=timeout,
                         options={"temperature": 0.2, "num_predict": 8})
@@ -117,5 +127,52 @@ def run_model(host: str, model: ModelInfo, runs: int = 3,
                     print(f"  [{spec['id']}] run {i+1}: ERROR {e}")
                 break
         result["prompts"].append(prompt_result)
+
+    return result
+
+# ------- Smartness tests -------
+
+def run_smartness(host: str, model: ModelInfo, tests: list[dict], timeout: float = 180.0, verbose: bool = False) -> dict:
+    """Run a predefined set of sanity / correctness tests.
+    Returns a dict with overall accuracy and per-test results.
+    """
+    total = len(tests)
+    passed = 0
+    test_results = []
+    for test in tests:
+        prompt = test.get("prompt") or ""
+        expected = test.get("expected") or ""
+        check_func = test.get("check") or (lambda resp: (expected.lower() in resp.lower(), f"contains expected '{expected}'"))
+        try:
+            res = generate(host, model.name, prompt, timeout=timeout, options={"temperature": 0.2, "num_predict": 128})
+            ok, reason = check_func(res.text)
+            if ok:
+                passed += 1
+            test_results.append({
+                "id": test.get("id"),
+                "prompt": prompt,
+                "expected": expected,
+                "response": res.text.strip()[:200],
+                "passed": ok,
+                "reason": reason,
+            })
+            if verbose:
+                print(f"  [smart] {test.get('id')}: {'OK' if ok else 'FAIL'}")
+        except Exception as e:
+            test_results.append({
+                "id": test.get("id"),
+                "prompt": prompt,
+                "expected": expected,
+                "response": "",
+                "passed": False,
+                "reason": str(e),
+            })
+    return {
+        "total": total,
+        "passed": passed,
+        "accuracy": round(passed / total * 100, 1) if total else 0.0,
+        "tests": test_results,
+    }
+
 
     return result

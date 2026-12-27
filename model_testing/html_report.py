@@ -13,6 +13,7 @@ LEADER_HEADERS = [
     ("Tok/s", "Overall median generation tokens per second: equal-weighted mean of per-prompt medians."),
     ("Warmup (ms)", "Wall-clock time for the first uncounted warmup call to load the model into memory."),
     ("Sanity", "Runs that passed the basic sanity check (non-empty, no error/refusal marker), shown as passed/total."),
+    ("Accuracy (%)", "Overall accuracy percentage from smartness tests, if present."),
     ("Error", "Warmup or run error message, if any. Models with errors are ranked last."),
 ]
 
@@ -131,6 +132,7 @@ def render_html(payload: dict) -> str:
             {_bar(s['overall_median_tokens_per_sec'], max_overall)}</td>
           <td class="num">{_num(s['warmup_ms'], '{:.0f}')}</td>
           <td class="num">{_esc(sanity)}</td>
+          <td class="num">{_num(s.get('smartness_accuracy'), '{:.1f}') if s.get('smartness_accuracy') is not None else ''}</td>
           <td class="err-col">{err_cell}</td>
         </tr>""")
 

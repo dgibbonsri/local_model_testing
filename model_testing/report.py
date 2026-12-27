@@ -40,12 +40,14 @@ def write_reports(results: list[dict], out_dir: str, host: str, runs: int) -> di
         w.writerow(["model", "family", "parameter_size", "quantization",
                     "context_length", "overall_median_tokens_per_sec",
                     "warmup_ms", "total_runs", "sanity_pass_count",
-                    "sanity_pass_rate", "error"])
+                    "sanity_pass_rate", "smartness_accuracy", "error"])
+
         for s in summaries:
             w.writerow([s["model"], s["family"], s["parameter_size"], s["quantization"],
                         s["context_length"], s["overall_median_tokens_per_sec"],
                         s["warmup_ms"], s["total_runs"], s["sanity_pass_count"],
-                        s["sanity_pass_rate"], s["error"] or ""])
+                        s["sanity_pass_rate"], s.get("smartness_accuracy", ""), s["error"] or ""])
+
 
     # Markdown report
     lines = [
@@ -58,8 +60,8 @@ def write_reports(results: list[dict], out_dir: str, host: str, runs: int) -> di
         "",
         "## Leaderboard (by overall median tokens/sec)",
         "",
-        "| Model | Family | Params | Quant | Ctx | tok/s | Warmup (ms) | Sanity | Error |",
-        "|---|---|---|---|---|---|---|---|---|",
+        "| Model | Family | Params | Quant | Ctx | tok/s | Warmup (ms) | Sanity | Accuracy (%) | Error |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for s in summaries:
         err = (s["error"] or "")[:60]
@@ -68,8 +70,11 @@ def write_reports(results: list[dict], out_dir: str, host: str, runs: int) -> di
             f"{s['quantization'] or '?'} | {s['context_length'] or '?'} | "
             f"{s['overall_median_tokens_per_sec'] if s['overall_median_tokens_per_sec'] is not None else '—'} | "
             f"{s['warmup_ms'] if s['warmup_ms'] is not None else '—'} | "
-            f"{s['sanity_pass_count']}/{s['total_runs']} | {err if err else '—'} |"
+            f"{s['sanity_pass_count']}/{s['total_runs']} | "
+            f"{s.get('smartness_accuracy', '')} | "
+            f"{err if err else '—'} |"
         )
+
 
     lines += ["", "## Per-prompt detail", ""]
     for s in summaries:

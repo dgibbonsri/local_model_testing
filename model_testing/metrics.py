@@ -47,6 +47,7 @@ def aggregate_model(model_result: dict) -> dict:
         "total_runs": total_runs,
         "sanity_pass_count": total_sanity,
         "sanity_pass_rate": round(total_sanity / total_runs, 2) if total_runs else None,
+        "smartness_accuracy": (model_result.get("smartness") or {}).get("accuracy"),
         "error": model_result.get("error"),
         "prompts": prompt_summaries,
     }

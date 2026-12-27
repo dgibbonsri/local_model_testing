@@ -97,7 +97,10 @@ class LauncherApp(tk.Tk):
         self.stop_on_error_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(opts, text="Stop on first error", variable=self.stop_on_error_var).grid(
             row=0, column=5, sticky="w", padx=(16, 8), pady=6)
-        opts.columnconfigure(3, weight=1)
+        self.smartness_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(opts, text="Run smartness tests", variable=self.smartness_var).grid(
+            row=0, column=6, sticky="w", padx=(16, 0), pady=6)
+
 
         # ---- prompts ----
         pf = ttk.LabelFrame(tab, text="Prompt suite")
@@ -413,7 +416,7 @@ class LauncherApp(tk.Tk):
             t0 = time.perf_counter()
             try:
                 res = run_model(host, m, runs=runs, timeout=timeout,
-                                prompt_filter=prompt_filter, verbose=verbose)
+                                prompt_filter=prompt_filter, verbose=verbose, smartness=bool(self.smartness_var.get()))
             except Exception as e:
                 res = {"model": m.name, "family": m.family, "parameter_size": m.parameter_size,
                        "quantization": m.quantization, "context_length": m.context_length,
