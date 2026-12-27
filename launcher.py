@@ -380,6 +380,7 @@ class LauncherApp(tk.Tk):
             "timeout": float(self.timeout_var.get()),
             "verbose": bool(self.verbose_var.get()),
             "stop_on_error": bool(self.stop_on_error_var.get()),
+            "smartness": bool(self.smartness_var.get()),
             "prompt_filter": set(prompt_ids) if len(prompt_ids) < len(PROMPTS) else None,
         }
 
@@ -400,6 +401,7 @@ class LauncherApp(tk.Tk):
         timeout = params["timeout"]
         verbose = params["verbose"]
         stop_on_error = params["stop_on_error"]
+        smartness = params["smartness"]
         prompt_filter = params["prompt_filter"]
 
         self.log_write(f"Host: {host}")
@@ -416,7 +418,8 @@ class LauncherApp(tk.Tk):
             t0 = time.perf_counter()
             try:
                 res = run_model(host, m, runs=runs, timeout=timeout,
-                                prompt_filter=prompt_filter, verbose=verbose, smartness=bool(self.smartness_var.get()))
+                                prompt_filter=prompt_filter, verbose=verbose,
+                                smartness=smartness)
             except Exception as e:
                 res = {"model": m.name, "family": m.family, "parameter_size": m.parameter_size,
                        "quantization": m.quantization, "context_length": m.context_length,

@@ -59,15 +59,7 @@ def run_model(host: str, model: ModelInfo, runs: int = 3,
         "smartness": None,
     }
 
-    # Run smartness tests if requested
-    if smartness:
-        try:
-            from .smartness_tests import SMARTNESS_TESTS
-            result["smartness"] = run_smartness(host, model, SMARTNESS_TESTS, timeout=timeout, verbose=verbose)
-        except Exception as e:
-            result["smartness"] = {
-                "error": f"smartness test failed: {e}"
-            }
+    # Warmup: uncounted single short call to force load
     try:
         warm = generate(host, model.name, "Hi.", timeout=timeout,
                         options={"temperature": 0.2, "num_predict": 8})
@@ -79,6 +71,16 @@ def run_model(host: str, model: ModelInfo, runs: int = 3,
         if verbose:
             print(f"  warmup error: {e}")
         return result
+
+    # Run smartness tests if requested (after warmup, so load time is measured cold)
+    if smartness:
+        try:
+            from .smartness_tests import SMARTNESS_TESTS
+            result["smartness"] = run_smartness(host, model, SMARTNESS_TESTS, timeout=timeout, verbose=verbose)
+        except Exception as e:
+            result["smartness"] = {
+                "error": f"smartness test failed: {e}"
+            }
 
     for spec in PROMPTS:
         if prompt_filter and spec["id"] not in prompt_filter:
