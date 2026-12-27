@@ -26,6 +26,10 @@ def parse_args():
     ap.add_argument("--exclude", default="", help="Comma-separated model names to skip")
     ap.add_argument("--tuning", choices=["saved", "recommended", "none"], default="saved",
                     help="Settings to use: saved on the app's Tuning page (default), recommended, or none")
+    ap.add_argument("--smartness", action="store_true",
+                    help="Also ask the smartness questions (several minutes on slow models)")
+    ap.add_argument("--skip-long", action="store_true", help="Skip the long-input test")
+    ap.add_argument("--note", default="", help="Label saved with this benchmark")
     return ap.parse_args()
 
 
@@ -83,7 +87,8 @@ def main() -> int:
         try:
             res = run_model(args.host, m, runs=args.runs, timeout=args.timeout,
                             prompt_filter=prompt_filter, verbose=args.verbose,
-                            tuning=tuning.get(m.name))
+                            tuning=tuning.get(m.name), smartness=args.smartness,
+                            long_input=not args.skip_long)
         except Exception as e:  # last-resort guard
             res = {"model": m.name, "family": m.family, "parameter_size": m.parameter_size,
                    "quantization": m.quantization, "context_length": m.context_length,
@@ -98,13 +103,11 @@ def main() -> int:
             break
 
     out_dir = os.path.abspath(args.out)
-    report = write_reports(results, out_dir, args.host, args.runs)
+    report = write_reports(results, out_dir, args.host, args.runs, note=args.note)
 
     print(f"\nResults saved to: {report['dir']}")
     print(f"  JSON : {report['json']}")
-    print(f"  MD   : {report['md']}")
     print(f"  HTML : {report['html']}")
-    print(f"  CSV  : {report['csv']}")
     return 0
 
 

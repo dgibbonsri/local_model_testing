@@ -6,7 +6,7 @@ PROMPTS = [
         "label": "Short factual",
         "system": "You are a precise, concise assistant.",
         "prompt": "In one sentence, what is the capital of France?",
-        "max_tokens": 64,
+        "max_tokens": 256,  # room for models that think before answering
     },
     {
         "id": "medium",

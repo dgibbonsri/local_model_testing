@@ -1,49 +1,65 @@
 """Per-model warmup + measured runs + sanity checks."""
 from __future__ import annotations
 
+import ast
+import re
+import textwrap
 import time
 
+from . import long_input as long_test
 from .metrics import fmt_seconds
-from .ollama_client import Cancelled, OllamaError, generate, ModelInfo
+from .ollama_client import Cancelled, OllamaError, generate, loaded_model, ModelInfo
 from .prompts import PROMPTS
+from .smartness_tests import MAX_TOKENS, SMARTNESS_TESTS, TEST_VERSION
 
-OPTIONS = {
-    "temperature": 0.2,
-    "num_predict": None,  # per-prompt override below
-}
-
-ERROR_MARKERS = (
-    "i'm sorry",
-    "i cannot",
-    "i can't",
-    "as an ai",
-    "error:",
-    "exception",
-    "traceback",
-)
-
-CODE_HINTS = ("def ", "function", "```", "return", "class ")
+REFUSALS = ("i'm sorry", "i’m sorry", "i am sorry", "i cannot", "i can't", "i can’t", "as an ai")
 
 
-def _sanity_check(prompt_id: str, text: str) -> tuple[bool, str]:
-    if not text or not text.strip():
-        return False, "empty response"
-    stripped = text.strip()
-    if len(stripped) < 20:
-        return False, f"response too short ({len(stripped)} chars)"
+def _answer(text: str) -> str:
+    """The reply without the thinking some models print before it."""
+    if "</think>" in text:
+        return text.rsplit("</think>", 1)[1].strip()
+    return text.split("<think>", 1)[0].strip()  # still thinking when it was cut off
+
+
+def _defines_function(text: str, name: str) -> bool:
+    """Is there valid Python in the reply that defines this function? (Nothing is run.)"""
+    blocks = re.findall(r"```[a-zA-Z0-9]*\n(.*?)```", text, re.S) or [text]
+    for block in blocks:
+        try:
+            tree = ast.parse(textwrap.dedent(block).strip())
+        except (SyntaxError, ValueError):
+            continue
+        if any(isinstance(n, ast.FunctionDef) and n.name == name for n in ast.walk(tree)):
+            return True
+    return False
+
+
+def _sanity_check(prompt_id: str, text: str, done_reason: str = "") -> tuple[bool, str]:
+    """Does the reply answer the prompt? Length alone says nothing: "Paris." is fine."""
+    stripped = (text or "").strip()
+    cut_off = done_reason == "length"
+    if not stripped:
+        return False, "ran out of tokens before answering" if cut_off else "empty response"
     lowered = stripped.lower()
-    for marker in ERROR_MARKERS:
-        if marker in lowered:
-            return False, f"contains error marker '{marker}'"
-    if prompt_id == "code" and not any(h in stripped for h in CODE_HINTS):
-        return False, "code response lacks code-like content"
-    return True, "ok"
+    if lowered.startswith(REFUSALS):
+        return False, "refused to answer"
+    if prompt_id == "short" and "paris" not in lowered:
+        problem = "does not say Paris"
+    elif prompt_id == "medium" and not any(
+            w in lowered for w in ("aldervale", "railway", "factor", "rail yard")):
+        problem = "does not mention the passage"
+    elif prompt_id == "code" and not _defines_function(stripped, "is_palindrome"):
+        problem = "no valid is_palindrome function"
+    else:
+        return True, "ok"
+    return False, problem + (" (cut off)" if cut_off else "")
 
 
-def count_steps(prompt_ids, runs: int, smartness: bool) -> int:
+def count_steps(prompt_ids, runs: int, smartness: bool, long_input: bool = False) -> int:
     """Requests run_model() makes for one model."""
-    from .smartness_tests import SMARTNESS_TESTS
-    return 1 + len(prompt_ids) * runs + (len(SMARTNESS_TESTS) if smartness else 0)
+    return (1 + len(prompt_ids) * runs + (len(SMARTNESS_TESTS) if smartness else 0)
+            + (1 if long_input else 0))
 
 
 def run_model(host: str, model: ModelInfo, runs: int = 3,
@@ -51,6 +67,7 @@ def run_model(host: str, model: ModelInfo, runs: int = 3,
               prompt_filter: set[str] | None = None,
               verbose: bool = False,
               smartness: bool = False,
+              long_input: bool = False,
               tuning: dict | None = None,
               log=print, on_step=None, should_stop=None) -> dict:
     """Test one model.
@@ -75,6 +92,9 @@ def run_model(host: str, model: ModelInfo, runs: int = 3,
         "prompts": [],
         "error": None,
         "smartness": None,
+        "long_input": None,
+        "memory": None,
+        "test_version": TEST_VERSION,
     }
 
     # Warmup: uncounted single short call to force load
@@ -91,11 +111,14 @@ def run_model(host: str, model: ModelInfo, runs: int = 3,
         if verbose:
             log(f"  warmup error: {e}")
         return result
+    try:
+        result["memory"] = loaded_model(host, model.name)
+    except (OllamaError, ValueError):
+        pass  # nice to have; older servers may not report it
 
     # Run smartness tests if requested (after warmup, so load time is measured cold)
     if smartness:
         try:
-            from .smartness_tests import SMARTNESS_TESTS
             result["smartness"] = run_smartness(host, model, SMARTNESS_TESTS, timeout=timeout,
                                                  verbose=verbose, tuning=tuning, log=log,
                                                  on_step=step, should_stop=should_stop)
@@ -127,7 +150,8 @@ def run_model(host: str, model: ModelInfo, runs: int = 3,
                                f"{spec['system']}\n\n{spec['prompt']}",
                                timeout=timeout, options=options, should_stop=should_stop)
                 step()
-                ok, reason = _sanity_check(spec["id"], gen.text)
+                answer = _answer(gen.text)
+                ok, reason = _sanity_check(spec["id"], answer, gen.done_reason)
                 wall_ms = (time.perf_counter() - t0) * 1000.0
                 run = {
                     "run": i + 1,
@@ -143,7 +167,7 @@ def run_model(host: str, model: ModelInfo, runs: int = 3,
                     "done_reason": gen.done_reason,
                     "sanity_pass": ok,
                     "sanity_reason": reason,
-                    "response_preview": gen.text.strip()[:300],
+                    "response_preview": answer[:300],
                 }
                 prompt_result["runs"].append(run)
                 if verbose:
@@ -156,55 +180,70 @@ def run_model(host: str, model: ModelInfo, runs: int = 3,
                 break
         result["prompts"].append(prompt_result)
 
+    if long_input:
+        result["long_input"] = _run_long_input(host, model, timeout, tuning, result["memory"],
+                                               should_stop)
+        step()
+        if verbose:
+            r = result["long_input"]
+            log(f"  [long input] {'OK' if r['passed'] else 'FAIL: ' + r['reason']}, first token "
+                f"after {fmt_seconds(r['ttft_ms'])} s")
     return result
 
-# ------- Smartness tests -------
 
-def run_smartness(host: str, model: ModelInfo, tests: list[dict], timeout: float = 180.0, verbose: bool = False,
-                  tuning: dict | None = None, log=print, on_step=None,
+def _run_long_input(host, model, timeout, tuning, memory, should_stop) -> dict:
+    out = {"prompt_tokens": None, "read_tokens_per_sec": None, "ttft_ms": None,
+           "total_ms": None, "passed": False, "reason": ""}
+    context = (memory or {}).get("context_length") or tuning.get("num_ctx")
+    if context and context < long_test.TOKENS_NEEDED:
+        out["reason"] = f"context of {context} tokens is too small for this test"
+        return out
+    prompt, code = long_test.build_prompt()
+    try:
+        gen = generate(host, model.name, prompt, timeout=timeout, should_stop=should_stop,
+                       options={**tuning, "temperature": 0, "num_predict": long_test.MAX_TOKENS})
+    except OllamaError as e:
+        out["reason"] = str(e)
+        return out
+    passed = code in _answer(gen.text)
+    out.update(prompt_tokens=gen.prompt_eval_count,
+               read_tokens_per_sec=gen.prompt_eval_tokens_per_sec,
+               ttft_ms=round(gen.ttft_ms, 1) if gen.ttft_ms is not None else None,
+               total_ms=gen.total_duration_ms, passed=passed,
+               reason="ok" if passed else "did not find the code in the text")
+    return out
+
+
+def run_smartness(host: str, model: ModelInfo, tests: list[dict], timeout: float = 180.0,
+                  verbose: bool = False, tuning: dict | None = None, log=print, on_step=None,
                   should_stop=None) -> dict:
-    """Run a predefined set of sanity / correctness tests.
-    Returns a dict with overall accuracy and per-test results.
-    """
-    total = len(tests)
-    passed = 0
-    test_results = []
+    """Ask every question once and score the answers, overall and per category."""
+    results = []
     for test in tests:
-        prompt = test.get("prompt") or ""
-        expected = test.get("expected") or ""
-        check_func = test.get("check") or (lambda resp: (expected.lower() in resp.lower(), f"contains expected '{expected}'"))
+        entry = {"id": test["id"], "category": test["category"], "prompt": test["prompt"],
+                 "expected": test["expected"], "response": "", "passed": False, "reason": ""}
         try:
-            res = generate(host, model.name, prompt, timeout=timeout, options={**(tuning or {}), "temperature": 0.2, "num_predict": 128},
+            res = generate(host, model.name, test["prompt"], timeout=timeout,
+                           options={**(tuning or {}), "temperature": 0, "num_predict": MAX_TOKENS},
                            should_stop=should_stop)
-            ok, reason = check_func(res.text)
-            if ok:
-                passed += 1
-            test_results.append({
-                "id": test.get("id"),
-                "prompt": prompt,
-                "expected": expected,
-                "response": res.text.strip()[:200],
-                "passed": ok,
-                "reason": reason,
-            })
-            if verbose:
-                log(f"  [smart] {test.get('id')}: {'OK' if ok else 'FAIL'}")
-        except Cancelled:
-            raise
-        except Exception as e:
-            test_results.append({
-                "id": test.get("id"),
-                "prompt": prompt,
-                "expected": expected,
-                "response": "",
-                "passed": False,
-                "reason": str(e),
-            })
+            entry["passed"], entry["reason"] = test["check"](_answer(res.text))
+            entry["response"] = _answer(res.text)[-400:]
+            if not entry["passed"] and res.done_reason == "length":
+                entry["reason"] = f"answer cut off at {MAX_TOKENS} tokens"
+        except OllamaError as e:
+            entry["reason"] = str(e)
+        results.append(entry)
+        if verbose:
+            log(f"  [smart] {test['id']}: "
+                f"{'OK' if entry['passed'] else 'FAIL: ' + entry['reason']}")
         if on_step:
             on_step()
-    return {
-        "total": total,
-        "passed": passed,
-        "accuracy": round(passed / total * 100, 1) if total else 0.0,
-        "tests": test_results,
-    }
+
+    def percent(entries):
+        return round(sum(e["passed"] for e in entries) / len(entries) * 100, 1) if entries else 0.0
+
+    categories = dict.fromkeys(e["category"] for e in results)
+    return {"total": len(results), "passed": sum(e["passed"] for e in results),
+            "accuracy": percent(results), "tests": results,
+            "categories": {c: percent([e for e in results if e["category"] == c])
+                           for c in categories}}

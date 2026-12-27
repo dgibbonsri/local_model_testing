@@ -1,0 +1,168 @@
+import io
+import json
+import os
+import tempfile
+import unittest
+from unittest import mock
+
+from model_testing import insights, report
+from model_testing.html_report import _setting_commands, _tuned_model_command, SYSTEMS
+from model_testing.metrics import aggregate_model
+from model_testing.ollama_client import (
+    Cancelled, delete_model, download_size, full_name, list_models, MODEL_NAME, OllamaError, pull_model)
+from model_testing.runner import count_steps, run_model
+from tests.fake_ollama import FakeOllama
+
+
+def summary(model="m", speeds=(10, 10), tuning=None, **extra):
+    result = {"model": model, "tuning": tuning, "test_version": 2, "prompts": [
+        {"prompt_id": "short", "runs": [{"eval_tokens_per_sec": s, "sanity_pass": True} for s in speeds]}]}
+    return aggregate_model({**result, **extra})
+
+
+class Noise(unittest.TestCase):
+    def test_spread(self):
+        self.assertEqual(summary(speeds=(9, 10, 11))["spread_percent"], 10.0)
+        self.assertIsNone(summary(speeds=(9,))["spread_percent"])
+
+    def test_threshold(self):
+        steady, shaky = summary(), summary(speeds=(8, 10, 12))
+        self.assertEqual(insights.noise_percent(steady, steady), 5.0)
+        self.assertEqual(insights.noise_percent(steady, shaky), 20.0)
+        self.assertEqual(insights.noise_percent(steady, summary(speeds=(10,))), 10.0)
+        self.assertEqual(insights.noise_percent(steady, steady, 90), 20.0)
+
+    def test_repeats_need_identical_settings(self):
+        a, b = summary(speeds=(10, 10)), summary(speeds=(11, 11))
+        self.assertAlmostEqual(insights.repeat_noise([(a, {}), (b, {})]), 10)
+        self.assertEqual(insights.repeat_noise([(a, None), (b, None)]), 0)
+        self.assertEqual(insights.repeat_noise([(a, {}), (b, {"X": "1"})]), 0)
+        self.assertEqual(insights.repeat_noise(
+            [(a, {}), (summary(speeds=(11, 11), tuning={"num_ctx": 1}), {})]), 0)
+
+
+class Picks(unittest.TestCase):
+    def picks(self, runs):
+        return {p["job"]: p["model"] for p in insights.best_picks(runs)}
+
+    def test_no_data(self):
+        self.assertEqual(set(self.picks([]).values()), {None})
+
+    def test_best_for_each_job(self):
+        def smart(coding, total):
+            return {"accuracy": total, "categories": {"coding": coding}}
+        fast = summary("fast", (50, 50), smartness=smart(40, 60),
+                       long_input={"passed": False, "total_ms": None})
+        good = summary("good", (10, 10), smartness=smart(90, 95),
+                       long_input={"passed": True, "total_ms": 900, "prompt_tokens": 3000})
+        self.assertEqual(self.picks([fast, good]), {"Quick chat": "fast", "Coding": "good",
+                         "Best answers": "good", "Long documents": "good"})
+
+    def test_old_scores_are_ignored(self):
+        old = summary("old", smartness={"accuracy": 100.0}, test_version=1)
+        self.assertIsNone(self.picks([old])["Best answers"])
+        self.assertIsNone(insights.current_smartness(old))
+
+
+class Benchmark(unittest.TestCase):
+    def test_run_save_and_load(self):
+        with FakeOllama(vram=lambda o: 250) as fake, tempfile.TemporaryDirectory() as out:
+            steps = []
+            model = list_models(fake.host)[0]
+            result = run_model(fake.host, model, runs=2, smartness=True, long_input=True,
+                               tuning={"num_ctx": 8192}, on_step=lambda: steps.append(1))
+            self.assertEqual(len(steps), count_steps(["a", "b", "c"], 2, True, True))
+            self.assertIsNone(result["error"])
+            self.assertTrue(result["long_input"]["passed"])
+            self.assertEqual(result["memory"]["vram_bytes"], 250)
+            saved = report.write_reports([result], out, fake.host, 2, note="first  try <b>")
+            loaded = report.load_report(saved["dir"])
+            self.assertEqual(loaded["note"], "first try <b>")
+            s = loaded["summaries"][0]
+            self.assertEqual(s["sanity_pass_rate"], 1.0)
+            self.assertAlmostEqual(s["overall_median_tokens_per_sec"], 10, 1)
+            self.assertEqual(report.current_html(saved["dir"]), saved["html"])
+            with open(saved["html"], encoding="utf-8") as f:
+                page = f.read()
+            self.assertIn("first try &lt;b&gt;", page)
+            self.assertIn("25%", page)
+            report.save_note(saved["dir"], "changed")
+            self.assertEqual(report.load_report(saved["dir"])["note"], "changed")
+            with open(report.current_html(saved["dir"]), encoding="utf-8") as f:
+                self.assertIn("Note <code>changed</code>", f.read())
+            self.assertEqual(sorted(os.listdir(saved["dir"])), ["report.html", "results.json"])
+
+    def test_benchmarks_from_the_first_version_still_load(self):
+        with tempfile.TemporaryDirectory() as out:
+            path = os.path.join(out, "20260101T000000Z")
+            os.makedirs(path)
+            old = {"timestamp": "20260101T000000Z", "host": "http://x", "runs_per_prompt": 1,
+                   "models": [{"model": "qwen3.5:4b", "prompts": [], "error": "failed"}]}
+            with open(os.path.join(path, "results.json"), "w", encoding="utf-8") as f:
+                json.dump(old, f)
+            self.assertEqual(len(report.list_reports(out)), 1)
+            loaded = report.load_report(path)
+            self.assertIsNone(loaded["server_settings"])
+            self.assertEqual(loaded["summaries"][0]["test_version"], 1)
+            self.assertTrue(os.path.exists(report.current_html(path)))
+
+    def test_small_context_skips_long_input(self):
+        with FakeOllama() as fake:
+            result = run_model(fake.host, list_models(fake.host)[0], runs=1, long_input=True,
+                               tuning={"num_ctx": 2048})
+            self.assertIn("too small", result["long_input"]["reason"])
+
+    def test_failures_are_reported(self):
+        def full(options):
+            raise ValueError("cudaMalloc failed: out of memory")
+        with FakeOllama(speed=full) as fake:
+            result = run_model(fake.host, list_models(fake.host)[0])
+            self.assertIn("out of memory", result["error"])
+
+
+class Models(unittest.TestCase):
+    def test_pull(self):
+        with FakeOllama() as fake:
+            seen = []
+            pull_model(fake.host, "new:1b", lambda *a: seen.append(a))
+            self.assertEqual(seen[-1], ("success", 7, 10))
+            with self.assertRaisesRegex(OllamaError, "no such model"):
+                pull_model(fake.host, "bad:1b")
+            with self.assertRaises(Cancelled):
+                pull_model(fake.host, "new:1b", should_stop=lambda: True)
+
+    def test_delete(self):
+        with FakeOllama() as fake:
+            delete_model(fake.host, "tiny:1b")
+            self.assertEqual(fake.deleted, ["tiny:1b"])
+
+    def test_download_size(self):
+        reply = io.BytesIO(b'{"layers": [{"size": 5}, {"size": 7}]}')
+        with mock.patch("urllib.request.urlopen", return_value=reply) as opened:
+            self.assertEqual(download_size("qwen3.5:4b"), 12)
+            self.assertTrue(opened.call_args[0][0].full_url.endswith(
+                "/v2/library/qwen3.5/manifests/4b"))
+        self.assertIsNone(download_size("hf.co/org/model"))
+
+    def test_names(self):
+        for name in ("qwen3.5:4b", "user/model", "hf.co/org/repo:Q4_K_M"):
+            self.assertTrue(MODEL_NAME.fullmatch(name), name)
+        for name in ("", "a b", "x;rm", "../x", "a:b:c"):
+            self.assertFalse(MODEL_NAME.fullmatch(name), name)
+        self.assertEqual(full_name("hf.co/a/b"), "hf.co/a/b:latest")
+
+
+class Commands(unittest.TestCase):
+    def test_every_system_has_commands(self):
+        for system in SYSTEMS:
+            for command in _setting_commands("OLLAMA_KEEP_ALIVE", "5m", system):
+                self.assertIn("ollama_keep_alive", command.lower())
+
+    def test_tuned_copy(self):
+        self.assertIn("New-TemporaryFile", _tuned_model_command("a:b", {"num_ctx": 1}, True))
+        self.assertIn("mktemp", _tuned_model_command("a:b", {"num_ctx": 1}))
+        self.assertIsNone(_tuned_model_command("a:b-tuned", {"num_ctx": 1}))
+
+
+if __name__ == "__main__":
+    unittest.main()

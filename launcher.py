@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Desktop app for the local-model performance sweep.
+"""Desktop app for the local-model performance benchmark.
 
 Run with:  python launcher.py   (or double-click launch.bat / run ./launch.sh)
 """
@@ -18,16 +18,21 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
 
 from model_testing import tuning, ui
-from model_testing.html_report import collect_ollama_settings, command_note
-from model_testing.metrics import fmt_seconds, fmt_size_gb
+from model_testing.html_report import collect_ollama_settings, command_note, fmt_long_input
+from model_testing.autotune_dialog import AutoTuneDialog
+from model_testing.insights import (
+    best_picks, change_percent, current_smartness, noise_percent, prompt_ids, repeat_noise)
+from model_testing.metrics import fmt_gpu, fmt_seconds, fmt_size_gb, fmt_spread, gpu_percent
+from model_testing.models_page import ModelsPage
 from model_testing.ollama_client import Cancelled, list_models, OllamaError
 from model_testing.prompts import PROMPTS
 from model_testing.report import (
-    current_html, list_reports, load_report, sweep_time, write_reports)
+    current_html, list_reports, load_report, save_note, benchmark_time, write_reports)
 from model_testing.runner import count_steps, run_model
+from model_testing.smartness_tests import CATEGORIES
 
 DEFAULT_HOST = "http://localhost:11434"
-ALL_SWEEPS, ALL_MODELS = "All sweeps", "All models"
+ALL_BENCHMARKS, ALL_MODELS = "All benchmarks", "All models"
 UNREADABLE = (OSError, ValueError, KeyError, TypeError, AttributeError)
 
 
@@ -39,10 +44,6 @@ def fmt_change(percent) -> str:
     if percent is None:
         return "—"
     return "0%" if abs(percent) < 0.5 else f"{percent:+.0f}%"
-
-
-def prompt_ids(summary: dict) -> frozenset:
-    return frozenset(p["prompt_id"] for p in summary["prompts"])
 
 
 def fmt_duration(seconds: float) -> str:
@@ -65,8 +66,8 @@ class LauncherApp(tk.Tk):
     tuning_path = os.path.join(ROOT, "tuning.json")
 
     def __init__(self):
-        super().__init__(className="Model-sweep")
-        self.title("Model Performance Sweep")
+        super().__init__(className="Model-benchmark")
+        self.title("Model Benchmark")
         # Fonts follow the display's DPI, so sizes given in pixels have to as well.
         self.ui_scale = max(1.0, self.winfo_fpixels("1i") / 96.0)
         width = min(self.px(1120), int(self.winfo_screenwidth() * 0.95))
@@ -78,15 +79,15 @@ class LauncherApp(tk.Tk):
         self.events: queue.Queue = queue.Queue()  # worker threads -> main thread
         self.models = []           # installed models (ModelInfo)
         self.included = {}         # model name -> ticked on the Run page?
-        self.live = {}             # model name -> status text during a sweep
+        self.live = {}             # model name -> status text during a benchmark
         self.host = DEFAULT_HOST   # host the model list came from
         self.refresh_id = 0        # so a slow, outdated reply is ignored
         self.running = False
         self.stop_event = threading.Event()
-        self.reports = {}          # sweep folder -> loaded report, newest first
-        self.report_labels = {}    # picker label -> sweep folder
-        self.report = None         # sweep of the row selected on the Results page
-        self.board_runs = {}       # Results row -> (sweep folder, summary)
+        self.reports = {}          # benchmark folder -> loaded report, newest first
+        self.report_labels = {}    # picker label -> benchmark folder
+        self.report = None         # benchmark of the row selected on the Results page
+        self.board_runs = {}       # Results row -> (benchmark folder, summary)
         self.hardware = tuning.detect_hardware()
         self.tuning = {}           # model name -> {option: value}
         self.recommended = {}      # model name -> (options, reason)
@@ -114,17 +115,18 @@ class LauncherApp(tk.Tk):
         px = self.px
         header = ttk.Frame(self, padding=(px(16), px(12), px(16), px(8)))
         header.pack(fill="x")
-        ttk.Label(header, text="Model Sweep", style="Title.TLabel").pack(side="left",
-                                                                         padx=(0, px(20)))
+        ttk.Label(header, text="Model Benchmark", style="Title.TLabel").pack(side="left",
+                                                                             padx=(0, px(14)))
         self.nav = {}
-        for key, label in (("run", "Run"), ("results", "Results"), ("tuning", "Tuning")):
-            btn = ttk.Button(header, text=label, command=lambda k=key: self.show_page(k))
+        for key, label in (("run", "Run"), ("results", "Results"), ("tuning", "Tuning"),
+                           ("models", "Models")):
+            btn = ttk.Button(header, text=label, width=8, command=lambda k=key: self.show_page(k))
             btn.pack(side="left", padx=(0, px(4)))
             self.nav[key] = btn
         self.refresh_btn = ttk.Button(header, text="Refresh", command=self.refresh_models)
         self.refresh_btn.pack(side="right")
         self.host_var = tk.StringVar(value=DEFAULT_HOST)
-        entry = ttk.Entry(header, textvariable=self.host_var, width=24)
+        entry = ttk.Entry(header, textvariable=self.host_var, width=19)
         entry.pack(side="right", padx=px(8))
         entry.bind("<Return>", lambda _e: self.refresh_models())
         ttk.Label(header, text="Ollama", style="BgMuted.TLabel").pack(side="right")
@@ -141,7 +143,7 @@ class LauncherApp(tk.Tk):
         body.columnconfigure(0, weight=1)
         self.pages = {}
         for key, build in (("run", self._build_run), ("results", self._build_results),
-                           ("tuning", self._build_tuning)):
+                           ("tuning", self._build_tuning), ("models", self._build_models)):
             page = ttk.Frame(body)
             page.grid(row=0, column=0, sticky="nsew")
             build(page)
@@ -153,6 +155,33 @@ class LauncherApp(tk.Tk):
         self.pages[key].tkraise()
         for name, btn in self.nav.items():
             btn.configure(style="NavOn.TButton" if name == key else "Nav.TButton")
+
+    def _build_models(self, page):
+        self.models_page = ModelsPage(page, self)
+        self.models_page.pack(fill="both", expand=True)
+
+    def call(self, function):
+        """Run something on the main thread; safe to use from worker threads."""
+        self.events.put(("call", function))
+
+    def _on_call(self, function):
+        function()
+
+    def busy_reason(self) -> str | None:
+        """Why a speed test can't start now, if it can't."""
+        if self.running:
+            return "Another test is running. Wait for it or stop it first."
+        if self.models_page.pulling:
+            return "A model is downloading, which would slow the test. Wait for it or stop it."
+        return None
+
+    def set_running(self, on: bool):
+        self.running = on
+        state = "disabled" if on else "normal"
+        self.run_btn.configure(state=state)
+        self.refresh_btn.configure(state=state)
+        if not on:
+            self._update_run_summary()
 
     def notify(self, text: str, kind: str = "info"):
         """Show a message in the status bar."""
@@ -174,7 +203,7 @@ class LauncherApp(tk.Tk):
         # Bottom parts are packed first, so the model table is what shrinks.
         bar = ui.card(page, px=px)
         bar.outer.pack(side="bottom", fill="x", pady=(px(10), 0))
-        self.run_btn = ttk.Button(bar, text="▶  Run sweep", style="Accent.TButton",
+        self.run_btn = ttk.Button(bar, text="▶  Run benchmark", style="Accent.TButton",
                                   command=self.start_run)
         self.run_btn.pack(side="left")
         self.stop_btn = ttk.Button(bar, text="Stop", style="Danger.TButton",
@@ -215,16 +244,21 @@ class LauncherApp(tk.Tk):
                     textvariable=self.timeout_var).pack(side="left")
         second = ttk.Frame(options, style="Plain.TFrame")
         second.pack(fill="x", pady=(px(8), 0))
+        self.note_var = tk.StringVar()
+        ttk.Entry(second, textvariable=self.note_var, width=18).pack(side="right")
+        ttk.Label(second, text="Note", style="Muted.TLabel").pack(side="right", padx=px(6))
         self.use_tuning_var = tk.BooleanVar(value=True)
         self.smartness_var = tk.BooleanVar(value=False)
+        self.long_var = tk.BooleanVar(value=True)
         self.stop_on_error_var = tk.BooleanVar(value=False)
         self.verbose_var = tk.BooleanVar(value=True)
-        for text, var in (("Use my tuning settings", self.use_tuning_var),
-                          ("Smartness tests", self.smartness_var),
-                          ("Stop on first error", self.stop_on_error_var),
+        for text, var in (("My tuning settings", self.use_tuning_var),
+                          ("Long input", self.long_var),
+                          ("Smartness (slow)", self.smartness_var),
+                          ("Stop on error", self.stop_on_error_var),
                           ("Detailed log", self.verbose_var)):
-            ttk.Checkbutton(second, text=text, variable=var).pack(side="left", padx=(0, px(18)))
-        for var in (self.use_tuning_var, self.smartness_var):
+            ttk.Checkbutton(second, text=text, variable=var).pack(side="left", padx=(0, px(14)))
+        for var in (self.use_tuning_var, self.smartness_var, self.long_var):
             var.trace_add("write", lambda *_: self._draw_models())
 
         models = ui.card(page, px=px)
@@ -310,7 +344,8 @@ class LauncherApp(tk.Tk):
             runs = max(1, int(self.runs_var.get()))
         except ValueError:
             runs = 1
-        total = len(chosen) * count_steps(prompts, runs, self.smartness_var.get())
+        total = len(chosen) * count_steps(prompts, runs, self.smartness_var.get(),
+                                          self.long_var.get())
         self.run_summary.configure(text=f"{len(chosen)} of {len(self.models)} selected")
         self.progress_label.configure(
             text=f"Ready: {len(chosen)} models, {total} requests" if chosen and prompts
@@ -322,10 +357,10 @@ class LauncherApp(tk.Tk):
         px = self.px
         top = ttk.Frame(page)
         top.pack(fill="x", pady=(0, px(10)))
-        ttk.Label(top, text="Sweep", style="BgMuted.TLabel").pack(side="left", padx=(0, px(8)))
+        ttk.Label(top, text="Benchmark", style="BgMuted.TLabel").pack(side="left", padx=(0, px(8)))
         self.report_picker = ttk.Combobox(top, state="readonly", width=44)
         self.report_picker.pack(side="left")
-        self.report_picker.bind("<<ComboboxSelected>>", lambda _e: self._pick_sweep())
+        self.report_picker.bind("<<ComboboxSelected>>", lambda _e: self._pick_benchmark())
         ttk.Label(top, text="Model", style="BgMuted.TLabel").pack(side="left", padx=px(8))
         self.model_picker = ttk.Combobox(top, state="readonly", width=20)
         self.model_picker.pack(side="left")
@@ -336,6 +371,21 @@ class LauncherApp(tk.Tk):
         self.folder_btn = ttk.Button(top, text="Open folder", command=self.open_folder)
         self.folder_btn.pack(side="right", padx=px(8))
 
+        picks = ttk.Frame(page)
+        picks.pack(fill="x", pady=(0, px(10)))
+        self.pick_labels = []
+        for i in range(4):
+            picks.columnconfigure(i, weight=1, uniform="pick")
+            box = ui.card(picks, px=px)
+            box.outer.configure(padding=(px(12), px(8)))
+            box.outer.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else px(8), 0))
+            labels = [ttk.Label(box, style=style) for style in
+                      ("Muted.TLabel", "Head.TLabel", "Muted.TLabel")]
+            for label in labels:
+                label.pack(anchor="w")
+            labels[2].configure(font=self.fonts["small"], wraplength=px(215))
+            self.pick_labels.append(labels)
+
         panes = ttk.Panedwindow(page, orient="vertical")
         panes.pack(fill="both", expand=True)
         board = ui.card(panes, px=px)
@@ -345,10 +395,11 @@ class LauncherApp(tk.Tk):
             ("model", "Model", 180, "w", True), ("when", "Tested", 130, "w", False),
             ("settings", "Settings", 190, "w", False),
             ("speed", "Tok/s", 70, "e", False), ("bar", "", 130, "w", False),
-            ("change", "Change", 75, "e", False), ("smart", "Smartness", 85, "e", False),
+            ("change", "Change", 80, "e", False), ("smart", "Smartness", 85, "e", False),
             ("sanity", "Sanity", 65, "e", False), ("size", "Size (GB)", 85, "e", False),
             ("warmup", "Warmup (s)", 95, "e", False), ("released", "Released", 110, "w", False),
-            ("country", "Country", 100, "w", False),
+            ("country", "Country", 100, "w", False), ("gpu", "On GPU", 70, "e", False),
+            ("long", "Long input (s)", 105, "e", False), ("note", "Note", 170, "w", False),
             ("server", "Server settings", 270, "w", False)],
             px, height=7, on_select=self._show_result)
         # Packed before the table so a small window shrinks the table, not the note.
@@ -356,13 +407,23 @@ class LauncherApp(tk.Tk):
         self.board_note.pack(side="bottom", anchor="w", pady=(px(6), 0))
         self.board.pack(fill="both", expand=True)
         detail = ui.card(panes, px=px)
+        tabs = ttk.Frame(detail, style="Plain.TFrame")
+        tabs.pack(fill="x", pady=(0, px(6)))
+        self.detail_nav = {}
+        for key, label in (("text", "Details"), ("chart", "Speed over time")):
+            self.detail_nav[key] = ttk.Button(tabs, text=label,
+                                              command=lambda k=key: self.show_detail(k))
+            self.detail_nav[key].pack(side="left", padx=(0, px(4)))
+        self.note_btn = ttk.Button(tabs, text="Edit note…", command=self.edit_note)
+        self.note_btn.pack(side="right")
         self.detail = ui.text_box(detail, self, height=9)
-        self.detail.outer.pack(fill="both", expand=True)
+        self.chart = ui.SpeedChart(detail, self, px)
+        self.show_detail("text")
         panes.add(board.outer, weight=3)
         panes.add(detail.outer, weight=2)
 
     def reload_reports(self):
-        """Read saved sweeps again, keeping the current view if it still exists."""
+        """Read saved benchmarks again, keeping the current view if it still exists."""
         listed = list_reports(self.out_dir)
         loaded = {}
         for _, path in listed:
@@ -372,24 +433,83 @@ class LauncherApp(tk.Tk):
                 continue
         self.reports = loaded
         self.report_labels = {label: path for label, path in listed if path in loaded}
-        labels = [ALL_SWEEPS, *self.report_labels] if loaded else []
+        labels = [ALL_BENCHMARKS, *self.report_labels] if loaded else []
         models = sorted({s["model"] for r in loaded.values() for s in r["summaries"]},
                         key=str.lower)
         self.report_picker.configure(values=labels)
         self.model_picker.configure(values=[ALL_MODELS, *models])
         if self.report_picker.get() not in labels:
-            self.report_picker.set(ALL_SWEEPS if labels else "No saved sweeps yet")
+            self.report_picker.set(ALL_BENCHMARKS if labels else "No saved benchmarks yet")
         if self.model_picker.get() not in models:
             self.model_picker.set(ALL_MODELS)
+        self._draw_picks()
         self._draw_results()
 
-    def _pick_sweep(self):
+    def show_detail(self, key: str):
+        self.detail.outer.pack_forget()
+        self.chart.pack_forget()
+        (self.chart if key == "chart" else self.detail.outer).pack(fill="both", expand=True)
+        for name, btn in self.detail_nav.items():
+            btn.configure(style="NavOn.TButton" if name == key else "Nav.TButton")
+
+    def _draw_picks(self):
+        """Best model per job, among installed models if the list is known."""
+        installed = {m.name for m in self.models}
+        picks = best_picks([s for r in self.reports.values() for s in r["summaries"]
+                            if not installed or s["model"] in installed])
+        for labels, p in zip(self.pick_labels, picks):
+            for label, text in zip(labels, (p["job"], p["model"] or "—", p["why"])):
+                label.configure(text=text)
+
+    def _draw_chart(self):
+        """Every benchmark's speeds, for runs with the same prompts as the selected one."""
+        _, chosen = self.board_runs.get(self.board.selected()) or (None, None)
+        if not chosen:
+            self.chart.show([], {}, None)
+            return
+        # A failed run has no prompts of its own: use the model's newest good run.
+        wanted = prompt_ids(chosen) or next(
+            (prompt_ids(s) for r in self.reports.values() for s in r["summaries"]
+             if s["model"] == chosen["model"] and s["prompts"]), frozenset())
+        benchmarks, series = [], {}
+        for path, report in reversed(self.reports.items()):
+            runs = [s for s in report["summaries"]
+                    if s["overall_median_tokens_per_sec"] and prompt_ids(s) == wanted]
+            if not runs:
+                continue
+            for s in runs:
+                details = tuning.describe(s["tuning"])
+                if report["note"]:
+                    details += f"\n{report['note']}"
+                series.setdefault(s["model"], {})[len(benchmarks)] = (
+                    s["overall_median_tokens_per_sec"], details)
+            benchmarks.append(f"{benchmark_time(path):%b %d %H:%M}")
+        self.chart.show(benchmarks, series, chosen["model"])
+
+    def edit_note(self):
+        if not self.report:
+            return
+        path = self.report["dir"]
+        note = simpledialog.askstring(
+            "Benchmark note", f"Note for the benchmark of {benchmark_time(path):%Y-%m-%d %H:%M}, for example "
+            "what you changed:", initialvalue=self.report["note"], parent=self)
+        if note is None:
+            return
+        try:
+            save_note(path, note)
+        except UNREADABLE as e:
+            self.notify(f"Could not save the note. {e}", "error")
+            return
+        self.report["note"] = " ".join(note.split())
+        self._draw_results()
+
+    def _pick_benchmark(self):
         self.model_picker.set(ALL_MODELS)
         self._draw_results()
 
     def _pick_model(self):
-        # One model in one sweep is a single row; its runs in every sweep are worth comparing.
-        self.report_picker.set(ALL_SWEEPS if self.reports else "No saved sweeps yet")
+        # One model in one benchmark is a single row; its runs in every benchmark are worth comparing.
+        self.report_picker.set(ALL_BENCHMARKS if self.reports else "No saved benchmarks yet")
         self._draw_results()
 
     def _latest_speeds(self) -> dict:
@@ -410,6 +530,17 @@ class LauncherApp(tk.Tk):
                     return self.reports[older], s
         return None
 
+    def _change(self, path, summary):
+        """(earlier run, change in %, is it within normal variation?), or None."""
+        earlier = self._earlier_run(path, summary)
+        change = change_percent(summary, earlier[1]) if earlier else None
+        if change is None:
+            return None
+        history = [(s, r["server_settings"]) for r in reversed(self.reports.values())
+                   for s in r["summaries"] if s["model"] == summary["model"]]
+        return earlier, change, abs(change) <= noise_percent(summary, earlier[1],
+                                                             repeat_noise(history))
+
     def _draw_results(self):
         only = self.report_labels.get(self.report_picker.get())
         model = self.model_picker.get()
@@ -417,17 +548,17 @@ class LauncherApp(tk.Tk):
                  for s in report["summaries"] if model in (ALL_MODELS, s["model"])]
         if only:
             self.board_title.configure(text="Leaderboard")
-            columns = ("model", "settings", "speed", "bar", "change", "smart", "sanity", "size",
-                       "warmup", "released", "country")
+            columns = ("model", "settings", "speed", "bar", "change", "smart", "gpu", "long",
+                       "sanity", "size", "warmup", "released", "country")
             note = ("Click a heading to sort. Change compares with the model's last earlier run "
-                    "that used the same prompts.")
+                    "with the same prompts; ≈ means it could be chance.")
         else:
             self.board_title.configure(text="All runs" if model == ALL_MODELS
                                        else f"All runs of {model}")
-            columns = ("model", "when", "settings", "speed", "bar", "change", "smart", "warmup",
-                       "server")
-            note = ("Newest run of each model first. Change compares with the model's run before "
-                    "it with the same prompts. Green = its fastest run.")
+            columns = ("model", "when", "settings", "speed", "bar", "change", "smart", "gpu", "long",
+                       "note", "server")
+            note = ("Newest run of each model first. Change compares with the run before it with "
+                    "the same prompts; ≈ means it could be chance. Green = its fastest run.")
             shown.sort(key=lambda run: run[1]["model"].lower())  # keeps newest first per model
         self.board.show_columns(columns)
         self.board_note.configure(text=note)
@@ -442,31 +573,36 @@ class LauncherApp(tk.Tk):
         self.board_runs = {}
         rows = []
         for path, s in shown:
-            speed, earlier = s["overall_median_tokens_per_sec"], self._earlier_run(path, s)
-            change = (speed / earlier[1]["overall_median_tokens_per_sec"] - 1) * 100 \
-                if speed and earlier else None
+            speed, compared = s["overall_median_tokens_per_sec"], self._change(path, s)
+            change = compared[1] if compared else None
             peers = groups.get(None if only else (s["model"], prompt_ids(s)), [])
             best = speed and speed == max(peers) and (only or len(peers) > 1)
             smart, server = s["smartness_accuracy"], self.reports[path]["server_settings"]
+            comparable = current_smartness(s)
             row_id = f"{path}|{s['model']}"
             self.board_runs[row_id] = (path, s)
             rows.append({
                 "id": row_id,
                 "tags": ("error",) if s["error"] else ("best",) if best else (),
                 "cells": {
-                    "model": s["model"], "when": f"{sweep_time(path):%Y-%m-%d %H:%M}",
+                    "model": s["model"], "when": f"{benchmark_time(path):%Y-%m-%d %H:%M}",
                     "settings": tuning.describe(s["tuning"]),
                     "server": tuning.describe_server(server),
                     "speed": "failed" if s["error"] else fmt_speed(speed),
                     "bar": "━" * max(1, round(speed / top_speed * 11)) if speed else "",
-                    "change": fmt_change(change),
-                    "smart": f"{smart:.0f}%" if isinstance(smart, (int, float)) else "—",
+                    "change": ("≈ " if compared and compared[2] else "") + fmt_change(change),
+                    "smart": "—" if smart is None else f"{smart:.0f}%" if comparable is not None
+                    else f"{smart:.0f}% old",
+                    "gpu": fmt_gpu(s["memory"]), "long": fmt_long_input(s["long_input"]),
+                    "note": self.reports[path]["note"],
                     "sanity": f"{s['sanity_pass_count']}/{s['total_runs']}"
                     if s["total_runs"] else "—",
                     "size": fmt_size_gb(s["size_bytes"]), "warmup": fmt_seconds(s["warmup_ms"]),
                     "released": s["release_date"] or "—", "country": s["country"] or "—"},
-                "sort": {"when": sweep_time(path).timestamp(), "speed": speed, "bar": speed, "change": change,
-                         "smart": smart, "sanity": s["sanity_pass_rate"],
+                "sort": {"when": benchmark_time(path).timestamp(), "speed": speed, "bar": speed, "change": change,
+                         "smart": comparable, "gpu": gpu_percent(s["memory"]),
+                         "long": s["long_input"]["total_ms"] if s["long_input"] else None,
+                         "sanity": s["sanity_pass_rate"],
                          "size": s["size_bytes"], "warmup": s["warmup_ms"], "released":
                          s["release_date"].lstrip("~") if s["release_date"] else None}})
         self.board.set_rows(rows)
@@ -477,37 +613,62 @@ class LauncherApp(tk.Tk):
         state = "normal" if s else "disabled"
         self.html_btn.configure(state=state)
         self.folder_btn.configure(state=state)
+        self.note_btn.configure(state=state)
+        self._draw_chart()
         if not s:
-            ui.set_text(self.detail, [("Run a sweep to see results here.", "muted")])
+            ui.set_text(self.detail, [("Run a benchmark to see results here.", "muted")])
             return
         name, ctx = s["model"], s["context_length"]
-        speed, earlier = s["overall_median_tokens_per_sec"], self._earlier_run(path, s)
+        speed, compared = s["overall_median_tokens_per_sec"], self._change(path, s)
         facts = [s["developer"], s["country"], s["parameter_size"], s["quantization"],
                  f"{ctx:,} token context" if isinstance(ctx, int) else None]
-        parts = [(f"{name}   {sweep_time(path):%Y-%m-%d %H:%M}\n", "head"), (" · ".join(f for f in facts if f) + "\n\n", "muted")]
+        parts = [(f"{name}   {benchmark_time(path):%Y-%m-%d %H:%M}\n", "head"), (" · ".join(f for f in facts if f) + "\n\n", "muted")]
         if s["error"]:
             parts.append((s["error"].strip() + "\n\n", "error"))
         if s["prompts"]:
-            parts.append((f"{'Prompt':<24}{'Tok/s':>8}{'First token':>14}{'Total time':>13}"
+            parts.append((f"{'Prompt':<24}{'Tok/s':>8}{'':>6}{'First token':>14}{'Total time':>13}"
                           f"{'Sanity':>9}\n", ("mono", "muted")))
         for p in s["prompts"]:
             parts.append((f"{p['label']:<24}{fmt_speed(p['median_eval_tokens_per_sec']):>8}"
+                          f"{fmt_spread(p['spread_percent']):>6}"
                           f"{fmt_seconds(p['median_ttft_ms']) + ' s':>14}"
                           f"{fmt_seconds(p['median_latency_ms']) + ' s':>13}"
                           f"{str(p['sanity_pass_count']) + '/' + str(p['runs_completed']):>9}\n",
                           "mono"))
             if p.get("error"):
                 parts.append((f"  {p['error']}\n", "error"))
+        long_input = s["long_input"]
+        if long_input and long_input["passed"]:
+            parts.append((f"\nLong input: read {long_input['prompt_tokens']:,} tokens at "
+                          f"{long_input['read_tokens_per_sec'] or 0:,.0f} tok/s, first word after "
+                          f"{fmt_seconds(long_input['ttft_ms'])} s\n", None))
+        elif long_input:
+            parts.append((f"\nLong input: {long_input['reason']}\n", "warn"))
+        if s["smartness_categories"]:
+            parts.append(("Smartness: " + ", ".join(
+                f"{CATEGORIES.get(c, c).lower()} {v:.0f}%"
+                for c, v in s["smartness_categories"].items()) + "\n", None))
+            if s["smartness_failed"]:
+                parts.append(("Failed questions: " + "; ".join(
+                    f"{t['id']} ({t['reason']})" for t in s["smartness_failed"]) + "\n", "muted"))
+        elif s["smartness_accuracy"] is not None:
+            parts.append((f"Smartness: {s['smartness_accuracy']:.0f}% on the old questions, not "
+                          "comparable with new scores\n", "muted"))
         used = tuning.describe(s["tuning"])
+        memory = s["memory"]
         server = tuning.describe_server(self.report["server_settings"])
         parts += [("\nSettings used: ", "muted"), (used + "\n", None),
                   ("Server settings: ", "muted"), (server + "\n", None)]
-        if speed and earlier:
-            old_report, old = earlier
+        if memory:
+            parts += [("Memory: ", "muted"), (
+                f"{memory['size_bytes'] / 1e9:.1f} GB loaded, {fmt_gpu(memory)} on the GPU, "
+                f"{memory['context_length'] or 0:,} token context\n", None)]
+        if compared:
+            (old_report, old), change, noise = compared
             before = old["overall_median_tokens_per_sec"]
-            parts += [(f"Run before ({sweep_time(old_report['dir']):%Y-%m-%d %H:%M}): ", "muted"),
+            parts += [(f"Run before ({benchmark_time(old_report['dir']):%Y-%m-%d %H:%M}): ", "muted"),
                       (f"{fmt_speed(before)} → {fmt_speed(speed)} tok/s "
-                       f"({fmt_change((speed / before - 1) * 100)})", None)]
+                       f"({fmt_change(change)}" + (", could be chance)" if noise else ")"), None)]
             changes = [f"{label}{was} → {now}" for label, was, now in (
                 ("", tuning.describe(old["tuning"]), used),
                 ("server ", tuning.describe_server(old_report["server_settings"]), server))
@@ -583,6 +744,7 @@ class LauncherApp(tk.Tk):
                       wraplength=px(760)).grid(row=row, column=2, sticky="w")
         self._button_row(edit, [
             ("Apply", self.apply_tuning, "Accent.TButton"),
+            ("Auto-tune…", self.open_autotune),
             ("Use recommended", self.use_recommended),
             ("Reset to default", self.reset_tuning),
             ("Save as Ollama model…", self.save_tuned_model),
@@ -677,6 +839,8 @@ class LauncherApp(tk.Tk):
                 "name": m.name, "mine": tuning.describe(mine), "rec": tuning.describe(rec),
                 "match": "✓ as recommended" if rec and mine == rec else ""}})
         self.tuning_table.set_rows(rows)
+        self.models_page.refresh()
+        self._draw_picks()
         self._draw_models()
 
     def _show_tuning(self):
@@ -722,6 +886,18 @@ class LauncherApp(tk.Tk):
             self._store_tuning({n: options for n, (options, _) in self.recommended.items()},
                                "All models now use their recommended settings.")
 
+    def open_autotune(self):
+        model = next((m for m in self.models if m.name == self.tuning_table.selected()), None)
+        problem = self.busy_reason()
+        if not model:
+            return
+        if not tuning.is_local(self.host):
+            problem = "Auto-tune needs Ollama on this computer."
+        if problem:
+            self.notify(problem, "warn")
+            return
+        AutoTuneDialog(self, model)
+
     def reset_tuning(self):
         name = self.tuning_table.selected()
         if name:
@@ -759,7 +935,7 @@ class LauncherApp(tk.Tk):
 
     def refresh_models(self, message: str | None = None):
         if self.running:
-            self.notify("The model list can be refreshed when the sweep finishes.", "warn")
+            self.notify("The model list can be refreshed when the benchmark finishes.", "warn")
             return
         host = self.host_var.get().strip().rstrip("/") or DEFAULT_HOST
         if "://" not in host:
@@ -789,7 +965,7 @@ class LauncherApp(tk.Tk):
             self.notify(message or f"Connected. {len(models)} models installed.",
                         "ok" if message else "info")
         else:
-            self.notify("Connected, but no models are installed. Try: ollama pull lfm2.5:8b", "warn")
+            self.notify("Connected, but no models are installed. Install one on the Models page", "warn")
 
     def _on_models_failed(self, payload):
         ticket, host, error = payload
@@ -797,10 +973,12 @@ class LauncherApp(tk.Tk):
             self.dot.configure(foreground=ui.ERR)
             self.notify(f"Can't reach Ollama at {host}. Is it running? ({error})", "error")
 
-    # ================ running a sweep ================
+    # ================ running a benchmark ================
 
     def start_run(self):
-        if self.running:
+        problem = self.busy_reason()
+        if problem:
+            self.notify(problem, "warn")
             return
         # Snapshot everything here: tkinter variables are not thread-safe.
         chosen = self._selected_models()
@@ -818,24 +996,24 @@ class LauncherApp(tk.Tk):
         params = {
             "host": self.host, "runs": runs, "timeout": timeout, "prompts": prompts,
             "verbose": self.verbose_var.get(), "smartness": self.smartness_var.get(),
+            "long_input": self.long_var.get(), "note": self.note_var.get().strip(),
             "stop_on_error": self.stop_on_error_var.get(),
             "tuning": dict(self.tuning) if self.use_tuning_var.get() else {},
         }
-        self.running = True
+        self.set_running(True)
         self.refresh_id += 1  # ignore any model list still on its way
         self.stop_event.clear()
-        self.steps_per_model = count_steps(prompts, runs, params["smartness"])
-        self.sweep_size = len(chosen)
+        self.steps_per_model = count_steps(prompts, runs, params["smartness"],
+                                           params["long_input"])
+        self.benchmark_size = len(chosen)
         self.current = (0, "")
         self.steps_done = 0
         self.started = time.monotonic()
-        self.run_btn.configure(state="disabled")
-        self.refresh_btn.configure(state="disabled")
         self.stop_btn.configure(state="normal")
         ui.set_text(self.log, [])
         self.live = {m.name: "Waiting" for m in chosen}
         self._draw_models()
-        self.notify("Sweep running. For fair results, avoid heavy work on this computer.")
+        self.notify("Benchmark running. For fair results, avoid heavy work on this computer.")
         self.show_page("run")
         threading.Thread(target=self._run_thread, args=(chosen, params), daemon=True).start()
         self._tick()
@@ -851,10 +1029,10 @@ class LauncherApp(tk.Tk):
         if not self.running:
             return
         index, name = self.current
-        total = self.sweep_size * self.steps_per_model
+        total = self.benchmark_size * self.steps_per_model
         done = min(max(self.steps_done, index * self.steps_per_model), total)
         elapsed = time.monotonic() - self.started
-        text = f"Model {index + 1} of {self.sweep_size}: {name}   ·   {fmt_duration(elapsed)} elapsed"
+        text = f"Model {index + 1} of {self.benchmark_size}: {name}   ·   {fmt_duration(elapsed)} elapsed"
         if self.stop_event.is_set():
             text = "Stopping…"
         elif index >= 1 and done < total:  # too rough to show before one model is done
@@ -879,7 +1057,8 @@ class LauncherApp(tk.Tk):
             try:
                 res = run_model(params["host"], m, runs=params["runs"], timeout=params["timeout"],
                                 prompt_filter=set(params["prompts"]), verbose=verbose,
-                                smartness=params["smartness"], tuning=options, log=log,
+                                smartness=params["smartness"], long_input=params["long_input"],
+                                tuning=options, log=log,
                                 on_step=lambda: put(("step", None)),
                                 should_stop=self.stop_event.is_set)
             except Cancelled:
@@ -912,7 +1091,8 @@ class LauncherApp(tk.Tk):
             return
         try:
             os.makedirs(self.out_dir, exist_ok=True)
-            report = write_reports(results, self.out_dir, params["host"], params["runs"])
+            report = write_reports(results, self.out_dir, params["host"], params["runs"],
+                                   note=params["note"])
             log(f"\nSaved: {report['dir']}")
             put(("finished", (report["dir"], stopped, None)))
         except Exception as e:
@@ -921,15 +1101,14 @@ class LauncherApp(tk.Tk):
 
     def _on_finished(self, payload):
         folder, stopped, error = payload
-        self.running = False
-        self.run_btn.configure(state="normal")
-        self.refresh_btn.configure(state="normal")
+        self.set_running(False)
+        self.note_var.set("")
         self.stop_btn.configure(state="disabled")
         for name, status in self.live.items():
             if status in ("Waiting", "Testing…"):
                 self.live[name] = "Not tested"
         if folder:
-            self.report_picker.set(ALL_SWEEPS)
+            self.report_picker.set(ALL_BENCHMARKS)
             self.model_picker.set(ALL_MODELS)
             self.reload_reports()
             if folder in self.reports:
@@ -938,14 +1117,14 @@ class LauncherApp(tk.Tk):
         self.progress.configure(value=0 if stopped or error else 1)
         took = fmt_duration(time.monotonic() - self.started)
         if error:
-            self.notify(f"The sweep ran, but the report could not be saved. {error}", "error")
+            self.notify(f"The benchmark ran, but the report could not be saved. {error}", "error")
         elif stopped:
-            self.notify("Sweep stopped. Finished models were saved." if folder
-                        else "Sweep stopped before any model finished; nothing was saved.", "warn")
+            self.notify("Benchmark stopped. Finished models were saved." if folder
+                        else "Benchmark stopped before any model finished; nothing was saved.", "warn")
         else:
             failed = sum(1 for s in self.reports[folder]["summaries"]
                          if s["error"] or any(p["error"] for p in s["prompts"]))
-            self.notify(f"Sweep finished in {took}." + (f" {failed} failed." if failed else ""),
+            self.notify(f"Benchmark finished in {took}." + (f" {failed} failed." if failed else ""),
                         "warn" if failed else "ok")
         if folder and not stopped and self.page == "run":
             self.show_page("results")
@@ -990,9 +1169,14 @@ class LauncherApp(tk.Tk):
 
     def quit_app(self):
         if self.running and not messagebox.askyesno(
-                "Sweep running", "Quit and lose the results of this sweep?", parent=self):
+                "Test running", "Quit and lose the results of this test?", parent=self):
+            return
+        if self.models_page.pulling and not messagebox.askyesno(
+                "Downloading", "Quit and stop the download? It can be continued later.",
+                parent=self):
             return
         self.stop_event.set()
+        self.models_page.stop_event.set()
         self.destroy()
 
 

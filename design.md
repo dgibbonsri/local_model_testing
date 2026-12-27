@@ -25,23 +25,19 @@ results are comparable run-to-run.
    - For each prompt: N measured runs (default 3).
    - Per run capture: latency, TTFT, load time, eval tokens/sec,
      prompt-eval tokens/sec, total tokens/sec.
-   - Sanity check per run: response non-empty, min length, no obvious error
-     marker, truncation not beyond limit. Record pass/fail + reason.
+   - Sanity check per run (see below). Record pass/fail + reason.
    - Aggregate per prompt (median across runs) and overall per model
      (equal-weighted mean of per-prompt median tokens/sec).
 3. Save results.
 
 ## Sanity check
-A run "passes" if: response text length >= 20 chars, no error/refusal marker,
-and it didn't collide with the timeout. Prompt-specific: the code prompt
-should produce something that looks like code (contains a recognized
-code delimiter or keyword — kept deliberately loose).
+A run "passes" if the reply answers the prompt: short names Paris, medium mentions
+the passage, code contains valid Python defining `is_palindrome` (parsed, never run).
+Refusals and empty replies fail. Length is not judged.
 
 ## Output — `results/<timestamp>/`
-- `results.json` — everything, machine-readable.
-- `report.md` — human-readable table sorted by overall median tokens/sec,
-  with per-prompt detail and errors.
-- `summary.csv` — one row per model.
+- `results.json` — everything, machine-readable; the app reads only this.
+- `report.html` — the same results as a page, made again from `results.json` if outdated.
 
 ## CLI
 ```
@@ -53,12 +49,18 @@ python -m model_testing [--host URL] [--runs N] [--timeout SEC]
 ## Architecture
 - `model_testing/ollama_client.py` — API wrapper (list models, generate).
 - `model_testing/prompts.py` — fixed suite.
-- `model_testing/runner.py` — warmup + measured runs + sanity.
+- `model_testing/runner.py` — warmup + measured runs + sanity + smartness + long input.
+- `model_testing/smartness_tests.py` — questions, checks and `TEST_VERSION`.
+- `model_testing/long_input.py` — the long prompt.
+- `model_testing/insights.py` — noise threshold and best model per job.
+- `model_testing/autotune.py` — search for the fastest settings.
+- `model_testing/tuning.py` — hardware detection, recommendations, saved settings.
+- `launcher.py`, `ui.py`, `models_page.py`, `autotune_dialog.py` — desktop app.
+- `tests/` — unit tests with a fake Ollama server.
 - `model_testing/metrics.py` — aggregation.
-- `model_testing/report.py` — JSON/MD/CSV writers.
+- `model_testing/report.py` — saves and loads `results.json`, writes `report.html`.
 - `model_testing/__main__.py` — CLI orchestration.
 
 ## Non-goals
-- Quality/accuracy scoring beyond the loose sanity check.
-- GPU/VRAM sampling (optional later).
+- Running code written by models, or judging answers with another model.
 - Concurrent model execution.

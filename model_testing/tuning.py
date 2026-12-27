@@ -5,6 +5,7 @@ import glob
 import json
 import os
 import subprocess
+import sys
 import urllib.parse
 from dataclasses import dataclass
 
@@ -27,10 +28,10 @@ _LIMITS = {key: (label, lo, hi) for key, label, lo, hi, _ in OPTIONS}
 HOW_TO = """\
 IN THIS APP
 On "Per model", pick a model, type values (blank = default) and click Apply, or click
-"Use recommended". Sweeps use these settings while "Use my tuning settings" is ticked on
+"Use recommended". "Auto-tune" finds the fastest settings by trying them. Benchmarks use these settings while "My tuning settings" is ticked on
 the Run page. They are saved in tuning.json and do not affect other programs.
-To check a setting really helps: run a sweep with it, then without, and compare
-the two runs under "All sweeps" on the Results page.
+To check a setting really helps: run a benchmark with it, then without, and compare
+the two runs under "All benchmarks" on the Results page.
 
 EVERYWHERE, FOR ONE MODEL
 "Save as Ollama model" creates a copy with the settings built in, usable from any program.
@@ -88,16 +89,44 @@ def detect_hardware() -> Hardware:
     try:
         out = subprocess.run(
             ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
-            capture_output=True, text=True, timeout=10, check=True).stdout
+            capture_output=True, text=True, timeout=10, check=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
         name, mib = out.strip().splitlines()[0].rsplit(",", 1)
         hw.gpu_name, hw.vram_bytes = name.strip(), int(mib) * 2**20
     except (OSError, ValueError, IndexError, subprocess.SubprocessError):
         pass
-    try:
-        hw.ram_bytes = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
-    except (AttributeError, OSError, ValueError):
-        pass
+    hw.ram_bytes = _ram_bytes()
     return hw
+
+
+def _ram_bytes() -> int:
+    try:
+        if sys.platform.startswith("win"):
+            import ctypes
+
+            class MemoryStatus(ctypes.Structure):
+                _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [
+                    (name, ctypes.c_ulonglong) for name in
+                    ("total", "avail", "total_page", "avail_page", "total_virtual",
+                     "avail_virtual", "avail_extended")]
+            status = MemoryStatus(length=ctypes.sizeof(MemoryStatus))
+            ok = ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status))
+            return status.total if ok else 0
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    except (AttributeError, OSError, ValueError):
+        return 0
+
+
+def fit_note(size_bytes: int, hw: Hardware) -> tuple[bool, str]:
+    """(will it fit at all?, what to expect) for a model of this size on this computer."""
+    gb = size_bytes / 1e9
+    if hw.ram_bytes and size_bytes > 0.85 * (hw.ram_bytes + hw.vram_bytes):
+        return False, f"{gb:.1f} GB is too big for this computer. It would fail or be extremely slow."
+    if hw.vram_bytes and size_bytes + 0.6e9 <= hw.vram_bytes:
+        return True, f"{gb:.1f} GB. It should fit on the GPU, so it should be fast."
+    if hw.vram_bytes:
+        return True, f"{gb:.1f} GB. Bigger than the GPU's memory, so part of it runs on the CPU."
+    return True, f"{gb:.1f} GB. It will run on the CPU."
 
 
 def is_local(host: str) -> bool:
@@ -127,7 +156,7 @@ def describe(options: dict | None) -> str:
 
 
 def describe_server(settings: dict | None) -> str:
-    """Short form of the Ollama server settings saved with a sweep."""
+    """Short form of the Ollama server settings saved with a benchmark."""
     if settings is None:
         return "not recorded"
     names = {"OLLAMA_FLASH_ATTENTION": "flash", "OLLAMA_KV_CACHE_TYPE": "kv",
@@ -142,17 +171,17 @@ def find_oom(out_dir: str, current: list[dict] | None = None) -> dict[str, set]:
     Each set holds "auto" (Ollama chose the GPU layers) and/or the context sizes
     that failed with GPU layers set by hand (0 = context left at the default).
 
-    Looks at saved sweeps plus `current`, the results of a sweep not yet saved.
+    Looks at saved benchmarks plus `current`, the results of a benchmark not yet saved.
     """
     found: dict[str, set] = {}
-    sweeps = [current or []]
+    benchmarks = [current or []]
     for path in glob.glob(os.path.join(glob.escape(out_dir), "*", "results.json")):
         try:
             with open(path, encoding="utf-8") as f:
-                sweeps.append(json.load(f)["models"])
+                benchmarks.append(json.load(f)["models"])
         except (OSError, ValueError, KeyError, TypeError):
             continue
-    for models in sweeps:
+    for models in benchmarks:
         try:
             for m in models:
                 errors = [m.get("error")] + [p.get("error") for p in m.get("prompts") or []]
@@ -194,7 +223,7 @@ def recommend(name: str, size_bytes: int, context_length: int | None,
     options = {"num_ctx": min(8192, limit), "num_thread": threads}
     if "auto" in failed:
         options["num_gpu"] = 0
-        return options, ("Ran out of GPU memory in an earlier sweep. CPU only should load, but "
+        return options, ("Ran out of GPU memory in an earlier benchmark. CPU only should load, but "
                          "slowly; a smaller model is a better choice.")
     if not vram:
         return options, "Runs on the CPU. Leaves two main cores free, which is often fastest."

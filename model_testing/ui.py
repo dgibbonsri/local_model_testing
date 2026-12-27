@@ -90,7 +90,7 @@ def apply_theme(root: tk.Tk, scale: float) -> None:
         on = name == "NavOn.TButton"
         color = CARD2 if on else BG
         st.configure(name, background=color, foreground=fg, bordercolor=color, lightcolor=color,
-                     darkcolor=color, padding=(px(16), px(7)),
+                     darkcolor=color, padding=(px(12), px(7)),
                      font=root.fonts["bold"] if on else base)
         st.map(name, background=[("active", CARD2)], bordercolor=[("focus", ACCENT)])
 
@@ -278,3 +278,101 @@ class Table(ttk.Frame):
             self.tree.see(choice)
         elif self.on_select:
             self.on_select()
+
+
+class SpeedChart(tk.Canvas):
+    """Speed over time: one model stands out, the others stay gray for context."""
+
+    def __init__(self, parent, root, px):
+        super().__init__(parent, background=CARD, highlightthickness=0, height=px(150))
+        self.root, self.px = root, px
+        self.benchmarks, self.series, self.focus_name = [], {}, None
+        self.points = []
+        self.bind("<Configure>", lambda _e: self.draw())
+        self.bind("<Motion>", self._hover)
+        self.bind("<Leave>", lambda _e: self.delete("tip"))
+
+    def show(self, benchmarks, series, focus_name) -> None:
+        """benchmarks: x labels, oldest first. series: {name: {benchmark index: (speed, details)}}."""
+        self.benchmarks, self.series, self.focus_name = benchmarks, series, focus_name
+        self.draw()
+
+    def draw(self) -> None:
+        px, small = self.px, self.root.fonts["small"]
+        self.delete("all")
+        self.points = []
+        width, height = self.winfo_width(), self.winfo_height()
+        speeds = [v[0] for runs in self.series.values() for v in runs.values()]
+        if not speeds:
+            self.create_text(px(4), px(4), anchor="nw", fill=MUTED, font="TkDefaultFont",
+                             text="No speeds to show yet. Run a benchmark first.")
+            return
+        left, right, top, bottom = px(44), width - px(110), px(30), height - px(26)
+        if right - left < px(80) or bottom - top < px(30):
+            return
+        rough = max(speeds) / 4
+        magnitude = 10 ** len(str(int(rough))) / 10 if rough >= 1 else 0.1
+        step = next(m * magnitude for m in (1, 2, 5, 10) if m * magnitude * 4 >= max(speeds))
+        peak = next(n * step for n in range(1, 6) if n * step >= max(speeds))
+
+        def x(i):
+            return left + (right - left) * (i / (len(self.benchmarks) - 1)
+                                            if len(self.benchmarks) > 1 else 0.5)
+
+        def y(speed):
+            return bottom - (bottom - top) * speed / peak
+
+        title = f"{self.focus_name}: tok/s in each benchmark"
+        if len(self.series) > 1:
+            title += "   (other models in gray)"
+        self.create_text(px(4), px(2), anchor="nw", text=title, fill=TEXT, font="TkDefaultFont")
+        tick = 0.0
+        while tick <= peak + step / 100:
+            self.create_line(left, y(tick), right, y(tick), fill=LINE)
+            self.create_text(left - px(8), y(tick), anchor="e", text=f"{tick:g}", fill=MUTED,
+                             font=small)
+            tick += step
+        every = max(1, -(-len(self.benchmarks) * px(105) // max(1, int(right - left + px(105)))))
+        for i, label in enumerate(self.benchmarks):
+            if (len(self.benchmarks) - 1 - i) % every == 0:
+                self.create_text(x(i), bottom + px(8), anchor="n", text=label, fill=MUTED,
+                                 font=small)
+        others = [n for n in self.series if n != self.focus_name]
+        for name in [*others, self.focus_name]:  # the chosen model is drawn on top
+            runs = sorted((self.series.get(name) or {}).items())
+            chosen = name == self.focus_name
+            color, r = (ACCENT, px(4)) if chosen else ("#4a586a", px(2))
+            coords = [c for i, (speed, _) in runs for c in (x(i), y(speed))]
+            if len(coords) > 2:
+                self.create_line(*coords, fill=color, width=px(2) if chosen else px(1))
+            for i, (speed, details) in runs:
+                self.create_oval(x(i) - r, y(speed) - r, x(i) + r, y(speed) + r, fill=color,
+                                 outline=CARD, width=px(2) if chosen else 1)
+                self.points.append((x(i), y(speed), name, i, speed, details))
+            if chosen and runs:
+                i, (speed, _) = runs[-1]
+                self.create_text(x(i) + px(10), y(speed), anchor="w", fill=TEXT, font=small,
+                                 text=f"{speed:.1f} tok/s")
+
+    def _hover(self, event) -> None:
+        px = self.px
+        self.delete("tip")
+        near = min(self.points, default=None, key=lambda p: (p[0] - event.x) ** 2
+                   + (p[1] - event.y) ** 2)
+        if not near or (near[0] - event.x) ** 2 + (near[1] - event.y) ** 2 > px(24) ** 2:
+            return
+        cx, cy, name, i, speed, details = near
+        r = px(6)
+        self.create_oval(cx - r, cy - r, cx + r, cy + r, outline=TEXT, width=px(1), tags="tip")
+        text = self.create_text(cx + px(16), cy, anchor="nw", fill=TEXT, tags="tip",
+                                font=self.root.fonts["small"],
+                                text=f"{name}\n{speed:.1f} tok/s, {self.benchmarks[i]}\n{details}")
+        x1, y1, x2, y2 = self.bbox(text)
+        dx = -(x2 - x1) - px(32) if x2 + px(10) > self.winfo_width() else 0
+        dy = min(0, self.winfo_height() - px(10) - y2)
+        self.move(text, dx, dy)
+        x1, y1, x2, y2 = self.bbox(text)
+        pad = px(6)
+        box = self.create_rectangle(x1 - pad, y1 - pad, x2 + pad, y2 + pad, fill=CARD2,
+                                    outline=LINE, tags="tip")
+        self.tag_raise(text, box)

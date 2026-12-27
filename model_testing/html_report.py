@@ -7,7 +7,9 @@ import shlex
 import subprocess
 import sys
 
-from .metrics import aggregate_model, fmt_seconds, fmt_size_gb
+from .insights import best_picks
+from .metrics import aggregate_model, fmt_gpu, fmt_seconds, fmt_size_gb, fmt_spread
+from .smartness_tests import CATEGORIES, TEST_VERSION
 from .tuning import describe
 
 LEADER_HEADERS = [
@@ -19,11 +21,13 @@ LEADER_HEADERS = [
     ("Quant", "Weight quantization (e.g. IQ3_XXS, MXFP4). Lower precision generally speeds inference on the same hardware."),
     ("Size (GB)", "Size of the installed model on disk, in gigabytes (1 GB = 1,000,000,000 bytes, as in `ollama list`)."),
     ("Ctx", "Maximum context window in tokens, as reported by the server."),
-    ("Tok/s", "Overall median generation tokens per second: equal-weighted mean of per-prompt medians."),
+    ("Tok/s", "Overall median generation tokens per second: equal-weighted mean of per-prompt medians. ± is how much repeated runs varied; differences of that size are chance."),
+    ("On GPU", "Share of the loaded model that was in GPU memory. The rest ran on the CPU, which is slower."),
+    ("Long input (s)", "Time in seconds to read about 3,000 tokens and answer a question about them. 'failed' means no answer or a wrong one."),
     ("Warmup (s)", "Time in seconds for the first uncounted warmup call to load the model into memory."),
-    ("Sanity", "Runs that passed the basic sanity check (non-empty, no error/refusal marker), shown as passed/total."),
-    ("Accuracy (%)", "Overall accuracy percentage from smartness tests, if present."),
-    ("Settings", "Tuning settings used in this sweep: ctx = context size, gpu = layers on the GPU, threads = CPU threads."),
+    ("Sanity", "Runs whose reply answered the prompt, shown as passed/total."),
+    ("Accuracy (%)", "Correct answers in the smartness test, if it was run. Scores marked (old) used an earlier, easier set of questions."),
+    ("Settings", "Tuning settings used in this benchmark: ctx = context size, gpu = layers on the GPU, threads = CPU threads."),
     ("Error", "Warmup or run error message, if any. Models with errors are ranked last."),
 ]
 
@@ -89,6 +93,14 @@ def _bar(value, max_value) -> str:
     return f'<div class="bar"><div class="bar-fill" style="width:{pct:.1f}%"></div></div>'
 
 
+# Raise the number when the page changes, so reports saved earlier are made again.
+FORMAT_TAG = '<meta name="report-format" content="2">'
+
+# How this computer runs Ollama -> name shown in the report's picker.
+SYSTEMS = {"systemd": "Linux (Ollama service)", "linux": "Linux (ollama serve by hand)",
+           "windows": "Windows", "macos": "macOS"}
+
+
 def _service_environment() -> dict[str, str] | None:
     """Environment of the systemd Ollama service, or None if there is no such service."""
     if not sys.platform.startswith("linux"):
@@ -105,31 +117,62 @@ def _service_environment() -> dict[str, str] | None:
         return None
 
 
-def command_note() -> str:
-    """What the copyable commands in the HTML report do on this system."""
-    if _service_environment() is not None:
-        return ("Each one saves the setting and restarts Ollama, which stops any model that is "
-                "running. It asks for your password.")
-    if sys.platform.startswith("win") or sys.platform == "darwin":
-        return "Then quit and reopen Ollama."
-    return "Use the same terminal that starts 'ollama serve', then restart it."
-
-
-def settings_help() -> str:
-    """How to change a server-wide setting on this system."""
-    if _service_environment() is not None:
-        return ("To change one: run 'sudo systemctl edit ollama', add the line shown under a "
-                "[Service] heading, save, then run 'sudo systemctl restart ollama'.")
+def this_system() -> str:
     if sys.platform.startswith("win"):
-        return "To change one: run the command shown, then quit and reopen Ollama."
+        return "windows"
     if sys.platform == "darwin":
-        return "To change one: run the command shown, then quit and reopen Ollama."
-    return "To change one: run the command shown in the terminal that starts 'ollama serve', then restart it."
+        return "macos"
+    return "linux" if _service_environment() is None else "systemd"
 
 
-def _setting_commands(name: str, value: str, service: bool) -> tuple[str, str]:
-    """Ready-to-paste commands that (set, undo) one server setting on this system."""
-    if service:
+def _ollama_environment(system: str) -> dict[str, str]:
+    """Variables Ollama gets on this computer, as saved in the system's own settings.
+
+    This app's environment is only a fallback: it misses changes made since it started.
+    """
+    names = [name for name, _, _ in SETTINGS]
+    env = {name: os.environ[name] for name in names if os.environ.get(name)}
+    if system == "systemd":
+        return _service_environment() or {}
+    if system == "windows":
+        import winreg
+        for root, path in (
+                (winreg.HKEY_LOCAL_MACHINE,
+                 r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
+                (winreg.HKEY_CURRENT_USER, "Environment")):  # the user's value wins
+            try:
+                with winreg.OpenKey(root, path) as key:
+                    for name in names:
+                        try:
+                            env[name] = str(winreg.QueryValueEx(key, name)[0])
+                        except OSError:
+                            pass
+            except OSError:
+                pass
+    elif system == "macos":
+        for name in names:
+            try:
+                value = subprocess.run(["launchctl", "getenv", name], capture_output=True,
+                                       text=True, timeout=5).stdout.strip()
+            except (OSError, subprocess.SubprocessError):
+                break
+            if value:
+                env[name] = value
+    return env
+
+
+def command_note(system: str | None = None) -> str:
+    """What a copied command does, and what is left to do."""
+    return {
+        "systemd": "Each one saves the setting and restarts Ollama, which stops any model that "
+                   "is running. It asks for your password.",
+        "linux": "Use the same terminal that starts 'ollama serve', then restart it.",
+    }.get(system or this_system(), "Then quit and reopen Ollama.")
+
+
+def _setting_commands(name: str, value: str, system: str) -> tuple[str, str]:
+    """Ready-to-paste commands that (set, undo) one server setting."""
+    if system == "systemd":
         # One small file per setting: never touches the user's own override.conf,
         # and "zz-" sorts last so this value wins.
         folder = "/etc/systemd/system/ollama.service.d"
@@ -139,22 +182,63 @@ def _setting_commands(name: str, value: str, service: bool) -> tuple[str, str]:
         return (f"sudo mkdir -p {folder} && printf '%s\\n' '[Service]' {line} | "
                 f"sudo tee {path} && {restart}",
                 f"sudo rm -f {path} && {restart}")
-    if sys.platform.startswith("win"):
+    if system == "windows":
         return f"setx {name} {value}", f"reg delete HKCU\\Environment /v {name} /f"
-    if sys.platform == "darwin":
+    if system == "macos":
         return f"launchctl setenv {name} {value}", f"launchctl unsetenv {name}"
     return f"export {name}={value}", f"unset {name}"
 
 
-def _tuned_model_command(model: str, options: dict) -> str | None:
-    """Command that creates a copy of `model` with `options` built in (Linux/macOS)."""
-    if not options or model.endswith("-tuned") or sys.platform.startswith("win"):
+def _tuned_model_command(model: str, options: dict, windows: bool = False) -> str | None:
+    """Command that creates a copy of `model` with `options` built in."""
+    if not options or model.endswith("-tuned"):
         return None
     copy = f"{model}-tuned" if ":" in model.rsplit("/", 1)[-1] else f"{model}:tuned"
-    lines = " ".join(shlex.quote(line) for line in
-                     [f"FROM {model}"] + [f"PARAMETER {k} {v}" for k, v in options.items()])
-    return (f"f=$(mktemp) && printf '%s\\n' {lines} > \"$f\" && "
+    lines = [f"FROM {model}"] + [f"PARAMETER {k} {v}" for k, v in options.items()]
+    if windows:  # PowerShell
+        def quote(s):
+            return "'" + s.replace("'", "''") + "'"
+        return (f"$f = New-TemporaryFile; Set-Content $f {', '.join(map(quote, lines))}; "
+                f"ollama create {quote(copy)} -f $f; Remove-Item $f")
+    quoted = " ".join(map(shlex.quote, lines))
+    return (f"f=$(mktemp) && printf '%s\\n' {quoted} > \"$f\" && "
             f"ollama create {shlex.quote(copy)} -f \"$f\"; rm -f \"$f\"")
+
+
+def _per_system(render) -> str:
+    """One block per system; the picker at the top of the report shows the right one."""
+    return "".join(f'<div class="os os-{key}">{render(key)}</div>' for key in SYSTEMS)
+
+
+def fmt_long_input(result: dict | None) -> str:
+    if not result:
+        return "—"
+    return fmt_seconds(result["total_ms"]) if result["passed"] else "failed"
+
+
+def fmt_accuracy(summary: dict) -> str:
+    score = summary["smartness_accuracy"]
+    if score is None:
+        return "—"
+    return f"{score:.0f}" + (" (old)" if summary["test_version"] < TEST_VERSION else "")
+
+
+def _smartness_html(s: dict) -> str:
+    parts = []
+    if s["smartness_categories"]:
+        scores = " · ".join(f"{_esc(CATEGORIES.get(c, c))} {v:.0f}%"
+                            for c, v in s["smartness_categories"].items())
+        parts.append(f'<p class="note">Smartness: {scores}</p>')
+    if s["smartness_failed"]:
+        items = "".join(f"<li><b>{_esc(t['id'])}</b>: {_esc(t['reason'])}. Reply: "
+                        f"<code>{_esc((t['response'] or '(nothing)')[-160:])}</code></li>"
+                        for t in s["smartness_failed"])
+        parts.append(f'<details><summary>Failed questions ({len(s["smartness_failed"])})</summary>'
+                     f'<ul class="note">{items}</ul></details>')
+    long_input = s["long_input"]
+    if long_input and not long_input["passed"]:
+        parts.append(f'<p class="error-note">Long input: {_esc(long_input["reason"])}</p>')
+    return "".join(parts)
 
 
 def _copy_box(command: str | None) -> str:
@@ -165,30 +249,12 @@ def _copy_box(command: str | None) -> str:
 
 
 def collect_ollama_settings() -> list[dict]:
-    """Read performance-impacting settings from the Ollama service, or else this environment."""
-    service = _service_environment()
-    env = os.environ if service is None else service
-    if service is not None:
-        template = 'Environment="{}={}"'
-    elif sys.platform.startswith("win"):
-        template = "setx {} {}"
-    elif sys.platform == "darwin":
-        template = "launchctl setenv {} {}"
-    else:
-        template = "export {}={}"
-    out = []
-    for name, effect, example in SETTINGS:
-        value = env.get(name)
-        set_via = template.format(name, example) if example is not None else None
-        out.append({
-            "name": name,
-            "value": value if value not in (None, "") else None,
-            "effect": effect,
-            "set_via": set_via,
-            "commands": (_setting_commands(name, example, service is not None)
-                         if example is not None else None),
-        })
-    return out
+    """Ollama's performance-related server settings on this computer, with their commands."""
+    system = this_system()
+    env = _ollama_environment(system)
+    return [{"name": name, "value": env.get(name) or None, "effect": effect, "example": example,
+             "commands": _setting_commands(name, example, system) if example else None}
+            for name, effect, example in SETTINGS]
 
 
 def render_html(payload: dict) -> str:
@@ -222,10 +288,13 @@ def render_html(payload: dict) -> str:
           <td class="num">{fmt_size_gb(s['size_bytes'])}</td>
           <td>{_fmt_ctx(s['context_length'])}</td>
           <td class="num">{_num(s['overall_median_tokens_per_sec'])}
+            <span class="muted">{fmt_spread(s['spread_percent'])}</span>
             {_bar(s['overall_median_tokens_per_sec'], max_overall)}</td>
+          <td class="num">{fmt_gpu(s['memory'])}</td>
+          <td class="num">{_esc(fmt_long_input(s['long_input']))}</td>
           <td class="num">{fmt_seconds(s['warmup_ms'])}</td>
           <td class="num">{_esc(sanity)}</td>
-          <td class="num">{_num(s.get('smartness_accuracy'), '{:.1f}') if s.get('smartness_accuracy') is not None else ''}</td>
+          <td class="num">{_esc(fmt_accuracy(s))}</td>
           <td>{_esc(describe(s['tuning']))}</td>
           <td class="err-col">{err_cell}</td>
         </tr>""")
@@ -268,15 +337,18 @@ def render_html(payload: dict) -> str:
             <thead><tr>{''.join(f'<th>{_tip(t, d)}</th>' for t, d in DETAIL_HEADERS)}</tr></thead>
             <tbody>{''.join(prompt_rows) if prompt_rows else '<tr><td colspan="6">No runs recorded</td></tr>'}</tbody>
           </table>
+          {_smartness_html(s)}
         </section>""")
 
     settings_rows = []
     settings = collect_ollama_settings()
     for st in settings:
         if st["commands"]:
-            set_cmd, undo_cmd = st["commands"]
-            set_via_cell = (f'{_copy_box(set_cmd)}<details><summary>Undo</summary>'
-                            f'{_copy_box(undo_cmd)}</details>')
+            def commands(system, st=st):
+                set_cmd, undo_cmd = _setting_commands(st["name"], st["example"], system)
+                return (f'{_copy_box(set_cmd)}<details><summary>Undo</summary>'
+                        f'{_copy_box(undo_cmd)}</details>')
+            set_via_cell = _per_system(commands)
         else:
             set_via_cell = '<span class="muted">managed via Ollama config</span>'
         if st["value"] is not None:
@@ -301,18 +373,29 @@ def render_html(payload: dict) -> str:
           <td>{_esc(describe(s['tuning']))}</td>
           <td><code class="val">{_esc(describe(rec['options']))}</code></td>
           <td class="effect">{_esc(rec['reason'])}</td>
-          <td>{_copy_box(_tuned_model_command(s['model'], rec['options']))}</td>
+          <td>{_per_system(lambda system, s=s, rec=rec: _copy_box(
+              _tuned_model_command(s['model'], rec['options'], system == "windows")))}</td>
         </tr>""")
     rec_section = f"""
   <section style="margin-top:1.5rem;">
     <h2>Recommended settings <span class="h-sub">— starting points based on this computer's hardware</span></h2>
-    <p class="note">Set these on the app's Tuning page, or paste a command into a terminal to create a copy of the model with the settings built in (its name ends in <code>-tuned</code>; the original is unchanged). Then sweep again to confirm they help. ctx = <code>num_ctx</code>, gpu = <code>num_gpu</code>, threads = <code>num_thread</code>.</p>
+    <p class="note">Set these on the app's Tuning page, or paste a command into a terminal (PowerShell on Windows) to create a copy of the model with the settings built in (its name ends in <code>-tuned</code>; the original is unchanged). Then benchmark again to confirm they help. ctx = <code>num_ctx</code>, gpu = <code>num_gpu</code>, threads = <code>num_thread</code>.</p>
     <table class="settings">
-      <thead><tr><th>Model</th><th>Used in this sweep</th><th>Recommended</th><th>Why</th><th>Command: create a tuned copy</th></tr></thead>
+      <thead><tr><th>Model</th><th>Used in this benchmark</th><th>Recommended</th><th>Why</th><th>Command: create a tuned copy</th></tr></thead>
       <tbody>{''.join(rec_rows)}</tbody>
     </table>
   </section>""" if rec_rows else ""
 
+    picks = "".join(
+        f'<div class="stat"><div class="k">{_esc(p["job"])}</div><div class="v">'
+        f'{_esc(p["model"] or "—")}</div><div class="note" style="margin:.2rem 0 0">'
+        f'{_esc(p["why"])}</div></div>' for p in best_picks(summaries))
+    system = this_system()
+    system_options = "".join(
+        f'<option value="{key}"{" selected" if key == system else ""}>{_esc(label)}</option>'
+        for key, label in SYSTEMS.items())
+    note = payload.get("note")
+    note_html = f' · Note <code>{_esc(note)}</code>' if note else ""
     model_count = len(models)
     fastest = None
     for s in summaries:
@@ -324,6 +407,7 @@ def render_html(payload: dict) -> str:
 <html lang="en">
 <head>
 <meta charset="utf-8">
+{FORMAT_TAG}
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Local Model Performance Report — {_esc(ts)}</title>
 <style>
@@ -398,6 +482,11 @@ def render_html(payload: dict) -> str:
   .copy:hover {{ border-color: var(--accent); }}
   details {{ margin-top: .4rem; }} summary {{ color: var(--muted); font-size: .76rem; cursor: pointer; margin-bottom: .3rem; }}
 
+  .os {{ display: none; }}
+  {' '.join(f'body[data-os="{key}"] .os-{key}' + (',' if key != list(SYSTEMS)[-1] else '') for key in SYSTEMS)} {{ display: block; }}
+  .picker {{ margin: 1.5rem 0 0; color: var(--muted); font-size: .88rem; }}
+  .picker select {{ background: var(--card2); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: .3rem .5rem; margin-left: .4rem; }}
+
   footer {{ margin-top: 2rem; color: var(--muted); font-size: .8rem; border-top: 1px solid var(--line); padding-top: 1rem; }}
   .legend {{ display: flex; align-items: center; gap: .4rem; color: var(--muted); font-size: .75rem; margin: .3rem 0 1.2rem; }}
   .legend .swatch {{ width: 46px; height: 6px; background: linear-gradient(90deg, var(--accent), var(--accent2)); border-radius: 3px; }}
@@ -407,11 +496,11 @@ def render_html(payload: dict) -> str:
   .effect {{ max-width: 460px; font-size: .82rem; color: var(--muted); }}
 </style>
 </head>
-<body>
+<body data-os="{system}">
 <div class="wrap">
   <header class="hero">
     <h1>Local Model Performance Report <span class="sub">— Ollama</span></h1>
-    <div class="meta">Host <code>{_esc(host)}</code> · Runs per prompt <code>{runs}</code> · Timestamp <code>{_esc(ts)}</code></div>
+    <div class="meta">Host <code>{_esc(host)}</code> · Runs per prompt <code>{runs}</code> · Timestamp <code>{_esc(ts)}</code>{note_html}</div>
     <div class="stats">
       <div class="stat"><div class="k">Models tested</div><div class="v">{model_count}</div></div>
       <div class="stat"><div class="k">Successful</div><div class="v">{n_ok}</div></div>
@@ -429,10 +518,17 @@ def render_html(payload: dict) -> str:
     </table>
   </section>
 
+  <section style="margin-top:1.5rem;">
+    <h2>Best model for… <span class="h-sub">— from this benchmark only</span></h2>
+    <div class="stats" style="margin:.4rem 0 1rem;">{picks}</div>
+  </section>
+
+  <p class="picker"><label>Show commands for <select id="os">{system_options}</select></label></p>
 {rec_section}
   <section style="margin-top:1.5rem;">
     <h2>Ollama server settings <span class="h-sub">— apply to every model</span></h2>
-    <p class="note">Copy a command and paste it into a terminal. {_esc(command_note())} The values are examples, so change them first if you want something else. Unset values are shown as <em>not set</em>; the server uses its own default.</p>
+    <p class="note">Copy a command and paste it into a terminal. The values are examples, so change them first if you want something else. Unset values are shown as <em>not set</em>; the server uses its own default.</p>
+    {_per_system(lambda system: f'<p class="note">{_esc(command_note(system))}</p>')}
     <table class="settings">
       <thead><tr><th>Setting</th><th>Value</th><th>Effect</th><th>Command</th></tr></thead>
       <tbody>{''.join(settings_rows)}</tbody>
@@ -446,11 +542,13 @@ def render_html(payload: dict) -> str:
   </section>
 
   <footer>
-    Generated by <b>model_testing</b> · <a href="results.json" style="color:var(--accent2);">results.json</a> ·
-    <a href="summary.csv" style="color:var(--accent2);">summary.csv</a> · <a href="report.md" style="color:var(--accent2);">report.md</a>
+    Generated by <b>model_testing</b> · <a href="results.json" style="color:var(--accent2);">results.json</a>
   </footer>
 </div>
 <script>
+document.getElementById("os").addEventListener("change", (event) => {{
+  document.body.dataset.os = event.target.value;
+}});
 document.addEventListener("click", async (event) => {{
   const button = event.target.closest(".copy");
   if (!button) return;
@@ -476,6 +574,7 @@ document.addEventListener("click", async (event) => {{
 
 
 def write_html(payload: dict, out_path: str) -> str:
+    page = render_html(payload)
     with open(out_path, "w", encoding="utf-8") as f:
-        f.write(render_html(payload))
+        f.write(page)
     return out_path

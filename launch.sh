@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Model Performance Sweep - Linux/macOS launcher
-# Opens the GUI launcher; run it to pick models, options, and start the sweep.
+# Model Benchmark - Linux/macOS launcher
+# Opens the GUI launcher; run it to pick models, options, and start the benchmark.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 

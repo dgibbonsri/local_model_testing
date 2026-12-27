@@ -21,6 +21,30 @@ def fmt_size_gb(size_bytes: int | None) -> str:
     return f"{size_bytes / 1e9:.2f}" if size_bytes else "—"
 
 
+def fmt_gpu(memory: dict | None) -> str:
+    """Share of a loaded model that sat on the GPU."""
+    if not memory or not memory.get("size_bytes"):
+        return "—"
+    return f"{gpu_percent(memory):.0f}%"
+
+
+def fmt_spread(percent: float | None) -> str:
+    return "" if percent is None else f"±{percent:.0f}%"
+
+
+def gpu_percent(memory: dict | None) -> float | None:
+    if not memory or not memory.get("size_bytes"):
+        return None
+    return min(100.0, 100.0 * (memory.get("vram_bytes") or 0) / memory["size_bytes"])
+
+
+def _spread(values: list[float]) -> float | None:
+    """How far runs lie from the middle, as a percentage (±)."""
+    if len(values) < 2 or not statistics.median(values):
+        return None
+    return (max(values) - min(values)) / 2 / statistics.median(values) * 100
+
+
 def aggregate_model(model_result: dict) -> dict:
     prompt_summaries = []
     for p in model_result.get("prompts", []):
@@ -33,6 +57,7 @@ def aggregate_model(model_result: dict) -> dict:
             "label": p.get("label", p["prompt_id"]),
             "runs_completed": len(runs),
             "median_eval_tokens_per_sec": _median(tok_rates),
+            "spread_percent": _spread(tok_rates),
             "median_ttft_ms": _median(ttfts),
             "median_latency_ms": _median(latencies),
             "sanity_pass_count": sum(1 for r in runs if r.get("sanity_pass")),
@@ -42,6 +67,8 @@ def aggregate_model(model_result: dict) -> dict:
     overall_rates = [s["median_eval_tokens_per_sec"] for s in prompt_summaries
                      if s["median_eval_tokens_per_sec"] is not None]
     overall = round(statistics.mean(overall_rates), 2) if overall_rates else None
+
+    spreads = [s["spread_percent"] for s in prompt_summaries if s["spread_percent"] is not None]
 
     total_runs = sum(len(p.get("runs", [])) for p in model_result.get("prompts", []))
     total_sanity = sum(1 for p in model_result.get("prompts", []) for r in p.get("runs", []) if r.get("sanity_pass"))
@@ -59,6 +86,13 @@ def aggregate_model(model_result: dict) -> dict:
         "tuning": model_result.get("tuning") or {},
         "recommended": model_result.get("recommended"),
         "overall_median_tokens_per_sec": overall,
+        "spread_percent": round(statistics.mean(spreads), 1) if spreads else None,
+        "test_version": model_result.get("test_version", 1),
+        "smartness_categories": (model_result.get("smartness") or {}).get("categories") or {},
+        "smartness_failed": [t for t in (model_result.get("smartness") or {}).get("tests", [])
+                             if not t.get("passed")],
+        "long_input": model_result.get("long_input"),
+        "memory": model_result.get("memory"),
         "warmup_ms": model_result.get("warmup_ms"),
         "total_runs": total_runs,
         "sanity_pass_count": total_sanity,
