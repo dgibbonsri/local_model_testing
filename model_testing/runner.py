@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 
 from .metrics import fmt_seconds
-from .ollama_client import OllamaError, generate, ModelInfo
+from .ollama_client import Cancelled, OllamaError, generate, ModelInfo
 from .prompts import PROMPTS
 
 OPTIONS = {
@@ -40,12 +40,26 @@ def _sanity_check(prompt_id: str, text: str) -> tuple[bool, str]:
     return True, "ok"
 
 
+def count_steps(prompt_ids, runs: int, smartness: bool) -> int:
+    """Requests run_model() makes for one model."""
+    from .smartness_tests import SMARTNESS_TESTS
+    return 1 + len(prompt_ids) * runs + (len(SMARTNESS_TESTS) if smartness else 0)
+
+
 def run_model(host: str, model: ModelInfo, runs: int = 3,
               timeout: float = 180.0,
               prompt_filter: set[str] | None = None,
               verbose: bool = False,
               smartness: bool = False,
-              tuning: dict | None = None) -> dict:
+              tuning: dict | None = None,
+              log=print, on_step=None, should_stop=None) -> dict:
+    """Test one model.
+
+    `log` receives verbose messages, `on_step` is called after each request
+    (count_steps() of them if nothing fails), and `should_stop` is polled so the
+    caller can abort, which raises Cancelled.
+    """
+    step = on_step or (lambda: None)
     tuning = dict(tuning or {})
     result = {
         "model": model.name,
@@ -66,14 +80,16 @@ def run_model(host: str, model: ModelInfo, runs: int = 3,
     # Warmup: uncounted single short call to force load
     try:
         warm = generate(host, model.name, "Hi.", timeout=timeout,
-                        options={**tuning, "temperature": 0.2, "num_predict": 8})
+                        options={**tuning, "temperature": 0.2, "num_predict": 8},
+                        should_stop=should_stop)
+        step()
         result["warmup_ms"] = warm.load_duration_ms or None
         if verbose:
-            print(f"  warmup load: {fmt_seconds(result['warmup_ms'])} s")
+            log(f"  warmup load: {fmt_seconds(result['warmup_ms'])} s")
     except OllamaError as e:
         result["error"] = f"warmup failed: {e}"
         if verbose:
-            print(f"  warmup error: {e}")
+            log(f"  warmup error: {e}")
         return result
 
     # Run smartness tests if requested (after warmup, so load time is measured cold)
@@ -81,7 +97,10 @@ def run_model(host: str, model: ModelInfo, runs: int = 3,
         try:
             from .smartness_tests import SMARTNESS_TESTS
             result["smartness"] = run_smartness(host, model, SMARTNESS_TESTS, timeout=timeout,
-                                                 verbose=verbose, tuning=tuning)
+                                                 verbose=verbose, tuning=tuning, log=log,
+                                                 on_step=step, should_stop=should_stop)
+        except Cancelled:
+            raise
         except Exception as e:
             result["smartness"] = {
                 "error": f"smartness test failed: {e}"
@@ -106,7 +125,8 @@ def run_model(host: str, model: ModelInfo, runs: int = 3,
             try:
                 gen = generate(host, model.name,
                                f"{spec['system']}\n\n{spec['prompt']}",
-                               timeout=timeout, options=options)
+                               timeout=timeout, options=options, should_stop=should_stop)
+                step()
                 ok, reason = _sanity_check(spec["id"], gen.text)
                 wall_ms = (time.perf_counter() - t0) * 1000.0
                 run = {
@@ -127,12 +147,12 @@ def run_model(host: str, model: ModelInfo, runs: int = 3,
                 }
                 prompt_result["runs"].append(run)
                 if verbose:
-                    print(f"  [{spec['id']}] run {i+1}: {run['eval_tokens_per_sec']} tok/s, "
+                    log(f"  [{spec['id']}] run {i+1}: {run['eval_tokens_per_sec']} tok/s, "
                           f"ttft={fmt_seconds(run['ttft_ms'])} s, sanity={'OK' if ok else 'FAIL: ' + reason}")
             except OllamaError as e:
                 prompt_result["error"] = str(e)
                 if verbose:
-                    print(f"  [{spec['id']}] run {i+1}: ERROR {e}")
+                    log(f"  [{spec['id']}] run {i+1}: ERROR {e}")
                 break
         result["prompts"].append(prompt_result)
 
@@ -141,7 +161,8 @@ def run_model(host: str, model: ModelInfo, runs: int = 3,
 # ------- Smartness tests -------
 
 def run_smartness(host: str, model: ModelInfo, tests: list[dict], timeout: float = 180.0, verbose: bool = False,
-                  tuning: dict | None = None) -> dict:
+                  tuning: dict | None = None, log=print, on_step=None,
+                  should_stop=None) -> dict:
     """Run a predefined set of sanity / correctness tests.
     Returns a dict with overall accuracy and per-test results.
     """
@@ -153,7 +174,8 @@ def run_smartness(host: str, model: ModelInfo, tests: list[dict], timeout: float
         expected = test.get("expected") or ""
         check_func = test.get("check") or (lambda resp: (expected.lower() in resp.lower(), f"contains expected '{expected}'"))
         try:
-            res = generate(host, model.name, prompt, timeout=timeout, options={**(tuning or {}), "temperature": 0.2, "num_predict": 128})
+            res = generate(host, model.name, prompt, timeout=timeout, options={**(tuning or {}), "temperature": 0.2, "num_predict": 128},
+                           should_stop=should_stop)
             ok, reason = check_func(res.text)
             if ok:
                 passed += 1
@@ -166,7 +188,9 @@ def run_smartness(host: str, model: ModelInfo, tests: list[dict], timeout: float
                 "reason": reason,
             })
             if verbose:
-                print(f"  [smart] {test.get('id')}: {'OK' if ok else 'FAIL'}")
+                log(f"  [smart] {test.get('id')}: {'OK' if ok else 'FAIL'}")
+        except Cancelled:
+            raise
         except Exception as e:
             test_results.append({
                 "id": test.get("id"),
@@ -176,12 +200,11 @@ def run_smartness(host: str, model: ModelInfo, tests: list[dict], timeout: float
                 "passed": False,
                 "reason": str(e),
             })
+        if on_step:
+            on_step()
     return {
         "total": total,
         "passed": passed,
         "accuracy": round(passed / total * 100, 1) if total else 0.0,
         "tests": test_results,
     }
-
-
-    return result

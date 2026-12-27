@@ -25,7 +25,7 @@ def parse_args():
     ap.add_argument("--verbose", action="store_true", help="Print per-run progress")
     ap.add_argument("--exclude", default="", help="Comma-separated model names to skip")
     ap.add_argument("--tuning", choices=["saved", "recommended", "none"], default="saved",
-                    help="Settings to use: saved in the app's Tuning tab (default), recommended, or none")
+                    help="Settings to use: saved on the app's Tuning page (default), recommended, or none")
     return ap.parse_args()
 
 

@@ -7,7 +7,7 @@ import os
 from datetime import datetime, timezone
 
 from .metrics import aggregate_model, fmt_seconds, fmt_size_gb
-from .html_report import write_html
+from .html_report import collect_ollama_settings, write_html
 from .origins import lookup_origin
 from .release_dates import add_release_dates, known_release_date
 from .tuning import describe, detect_hardware, find_oom, is_local, recommend
@@ -21,6 +21,23 @@ def _summarize(results: list[dict]) -> list[dict]:
     return summaries
 
 
+def _fill_missing(results: list[dict]) -> None:
+    """Add details that sweeps saved by older versions lack."""
+    for r in results:
+        if not r.get("country"):
+            r["developer"], r["country"] = lookup_origin(r["model"], r.get("family"))
+        if not r.get("release_date"):
+            r["release_date"] = known_release_date(r["model"])
+
+
+def _server_settings(host: str) -> dict | None:
+    """Ollama server settings that are set, or None for a server on another computer."""
+    if not is_local(host):
+        return None
+    return {i["name"]: i["value"] for i in collect_ollama_settings()
+            if i["value"] and i["name"] != "OLLAMA_HOST"}
+
+
 def load_report(path: str) -> dict:
     """Load a saved sweep folder, in the same shape write_reports() returns.
 
@@ -29,14 +46,38 @@ def load_report(path: str) -> dict:
     with open(os.path.join(path, "results.json"), encoding="utf-8") as f:
         payload = json.load(f)
     results = payload["models"]
-    for r in results:  # sweeps saved by older versions lack these
-        if not r.get("country"):
-            r["developer"], r["country"] = lookup_origin(r["model"], r.get("family"))
-        if not r.get("release_date"):
-            r["release_date"] = known_release_date(r["model"])
+    _fill_missing(results)
     return {"dir": path, "json": os.path.join(path, "results.json"),
             "md": os.path.join(path, "report.md"), "html": os.path.join(path, "report.html"),
-            "csv": os.path.join(path, "summary.csv"), "summaries": _summarize(results)}
+            "csv": os.path.join(path, "summary.csv"), "summaries": _summarize(results),
+            "server_settings": payload.get("server_settings"),  # None in older sweeps
+            "runs_per_prompt": payload.get("runs_per_prompt")}
+
+
+def current_html(path: str) -> str:
+    """HTML report to open for a saved sweep.
+
+    Reports made before the copyable commands existed are rendered again into
+    report-updated.html; the original report.html is left alone.
+    """
+    original = os.path.join(path, "report.html")
+    try:
+        with open(original, encoding="utf-8") as f:
+            if 'class="copy"' in f.read():
+                return original
+    except OSError:
+        pass
+    with open(os.path.join(path, "results.json"), encoding="utf-8") as f:
+        payload = json.load(f)
+    _fill_missing(payload["models"])
+    _add_recommendations(payload["models"], os.path.dirname(path), payload["host"])
+    return write_html(payload, os.path.join(path, "report-updated.html"))
+
+
+def sweep_time(path: str) -> datetime:
+    """When a sweep was saved, in local time, from its folder name."""
+    when = datetime.strptime(os.path.basename(path), "%Y%m%dT%H%M%SZ")
+    return when.replace(tzinfo=timezone.utc).astimezone()
 
 
 def list_reports(out_dir: str) -> list[tuple[str, str]]:
@@ -49,13 +90,13 @@ def list_reports(out_dir: str) -> list[tuple[str, str]]:
     for name in sorted(names, reverse=True):
         path = os.path.join(out_dir, name)
         try:
-            when = datetime.strptime(name, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
+            when = sweep_time(path)
             with open(os.path.join(path, "results.json"), encoding="utf-8") as f:
                 payload = json.load(f)
             count, runs = len(payload["models"]), payload.get("runs_per_prompt", "?")
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
-        found.append((f"{when.astimezone():%Y-%m-%d %H:%M:%S}   "
+        found.append((f"{when:%Y-%m-%d %H:%M:%S}   "
                       f"({count} model{'' if count == 1 else 's'}, runs per prompt: {runs})", path))
     return found
 
@@ -86,6 +127,7 @@ def write_reports(results: list[dict], out_dir: str, host: str, runs: int) -> di
         "timestamp": ts,
         "host": host,
         "runs_per_prompt": runs,
+        "server_settings": _server_settings(host),
         "models": results,
     }
     for r in results:

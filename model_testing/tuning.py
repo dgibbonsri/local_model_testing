@@ -26,10 +26,11 @@ _LIMITS = {key: (label, lo, hi) for key, label, lo, hi, _ in OPTIONS}
 
 HOW_TO = """\
 IN THIS APP
-Pick a model above, type values (blank = Ollama's default) and click Apply, or click
-"Use recommended". Sweeps use these settings while "Use tuning settings" is ticked on
-the Run tab. They are saved in tuning.json and do not affect other programs.
-To check a setting really helps: run a sweep with it, then without, and compare tok/s.
+On "Per model", pick a model, type values (blank = default) and click Apply, or click
+"Use recommended". Sweeps use these settings while "Use my tuning settings" is ticked on
+the Run page. They are saved in tuning.json and do not affect other programs.
+To check a setting really helps: run a sweep with it, then without, and compare
+the two runs under "All sweeps" on the Results page.
 
 EVERYWHERE, FOR ONE MODEL
 "Save as Ollama model" creates a copy with the settings built in, usable from any program.
@@ -45,7 +46,7 @@ FOR ONE CHAT
 Inside `ollama run`, type:  /set parameter num_ctx 16384
 
 EVERY MODEL (server-wide)
-See "Ollama server settings" on the Report tab for each setting and its command.
+Open "Server settings" above to see each one and copy its command.
 """
 
 
@@ -125,12 +126,25 @@ def describe(options: dict | None) -> str:
     return " ".join(f"{names[k]}={options[k]}" for k in names if k in (options or {})) or "default"
 
 
-def find_oom(out_dir: str, current: list[dict] | None = None) -> dict[str, set[str]]:
-    """Models that ran out of GPU memory, and under which GPU setting.
+def describe_server(settings: dict | None) -> str:
+    """Short form of the Ollama server settings saved with a sweep."""
+    if settings is None:
+        return "not recorded"
+    names = {"OLLAMA_FLASH_ATTENTION": "flash", "OLLAMA_KV_CACHE_TYPE": "kv",
+             "OLLAMA_CONTEXT_LENGTH": "ctx", "OLLAMA_NUM_PARALLEL": "parallel",
+             "OLLAMA_MAX_LOADED_MODELS": "max models", "OLLAMA_KEEP_ALIVE": "keep"}
+    return " ".join(f"{names[k]}={settings[k]}" for k in names if k in settings) or "default"
+
+
+def find_oom(out_dir: str, current: list[dict] | None = None) -> dict[str, set]:
+    """Models that ran out of GPU memory, and how.
+
+    Each set holds "auto" (Ollama chose the GPU layers) and/or the context sizes
+    that failed with GPU layers set by hand (0 = context left at the default).
 
     Looks at saved sweeps plus `current`, the results of a sweep not yet saved.
     """
-    found: dict[str, set[str]] = {}
+    found: dict[str, set] = {}
     sweeps = [current or []]
     for path in glob.glob(os.path.join(glob.escape(out_dir), "*", "results.json")):
         try:
@@ -143,16 +157,18 @@ def find_oom(out_dir: str, current: list[dict] | None = None) -> dict[str, set[s
             for m in models:
                 errors = [m.get("error")] + [p.get("error") for p in m.get("prompts") or []]
                 if any("out of memory" in (e or "").lower() for e in errors):
-                    layers = (m.get("tuning") or {}).get("num_gpu")
+                    used = m.get("tuning") or {}
+                    layers = used.get("num_gpu")
                     if layers != 0:
-                        found.setdefault(m["model"], set()).add("auto" if layers is None else "set")
+                        found.setdefault(m["model"], set()).add(
+                            "auto" if layers is None else used.get("num_ctx", 0))
         except (KeyError, TypeError, AttributeError):
             continue
     return found
 
 
 def recommend(name: str, size_bytes: int, context_length: int | None,
-              hw: Hardware, oom: dict[str, set[str]]) -> tuple[dict, str]:
+              hw: Hardware, oom: dict[str, set]) -> tuple[dict, str]:
     """Rule-of-thumb starting point: (options, reason)."""
     gb, vram, ram = size_bytes / 1e9, hw.vram_bytes, hw.ram_bytes
     threads = max(1, hw.fast_cores - 2) if hw.fast_cores > 3 else max(1, hw.fast_cores)
@@ -164,10 +180,17 @@ def recommend(name: str, size_bytes: int, context_length: int | None,
     if ram and size_bytes > 0.85 * (ram + vram):
         return {}, f"Too big for this computer ({gb:.1f} GB). Choose a smaller model."
     # Room needed beyond the weights: about 0.6 GB at 8K context, 0.9 GB at 16K.
-    if vram and not failed and size_bytes + 0.6e9 <= vram:
-        ctx = 16384 if size_bytes + 0.9e9 <= vram else 8192
-        return ({"num_ctx": min(ctx, limit), "num_gpu": 99},
-                "Should fit entirely on the GPU, which is much faster than sharing with the CPU.")
+    # Some models need more, so go below any context that already ran out of memory.
+    if vram and "auto" not in failed and size_bytes + 0.6e9 <= vram:
+        ctx = min(16384 if size_bytes + 0.9e9 <= vram else 8192, limit)
+        too_big = min((c for c in failed if c), default=None)
+        while too_big and ctx >= too_big:
+            ctx //= 2
+        if ctx >= min(4096, limit):
+            reason = "Should fit entirely on the GPU, which is much faster than sharing with the CPU."
+            if too_big:
+                reason += f" Context lowered because {too_big} ran out of GPU memory."
+            return {"num_ctx": ctx, "num_gpu": 99}, reason
     options = {"num_ctx": min(8192, limit), "num_thread": threads}
     if "auto" in failed:
         options["num_gpu"] = 0
@@ -175,7 +198,7 @@ def recommend(name: str, size_bytes: int, context_length: int | None,
                          "slowly; a smaller model is a better choice.")
     if not vram:
         return options, "Runs on the CPU. Leaves two main cores free, which is often fastest."
-    if "set" in failed:
+    if failed:
         return options, ("Ran out of GPU memory with GPU layers set by hand. Leave that blank so "
                          "Ollama splits the model between GPU and CPU.")
     return options, ("Too big for the GPU alone, so it is split with the CPU. A smaller context "

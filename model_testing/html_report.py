@@ -105,6 +105,16 @@ def _service_environment() -> dict[str, str] | None:
         return None
 
 
+def command_note() -> str:
+    """What the copyable commands in the HTML report do on this system."""
+    if _service_environment() is not None:
+        return ("Each one saves the setting and restarts Ollama, which stops any model that is "
+                "running. It asks for your password.")
+    if sys.platform.startswith("win") or sys.platform == "darwin":
+        return "Then quit and reopen Ollama."
+    return "Use the same terminal that starts 'ollama serve', then restart it."
+
+
 def settings_help() -> str:
     """How to change a server-wide setting on this system."""
     if _service_environment() is not None:
@@ -115,6 +125,43 @@ def settings_help() -> str:
     if sys.platform == "darwin":
         return "To change one: run the command shown, then quit and reopen Ollama."
     return "To change one: run the command shown in the terminal that starts 'ollama serve', then restart it."
+
+
+def _setting_commands(name: str, value: str, service: bool) -> tuple[str, str]:
+    """Ready-to-paste commands that (set, undo) one server setting on this system."""
+    if service:
+        # One small file per setting: never touches the user's own override.conf,
+        # and "zz-" sorts last so this value wins.
+        folder = "/etc/systemd/system/ollama.service.d"
+        path = f"{folder}/zz-{name.lower()}.conf"
+        restart = "sudo systemctl daemon-reload && sudo systemctl restart ollama"
+        line = shlex.quote(f'Environment="{name}={value}"')
+        return (f"sudo mkdir -p {folder} && printf '%s\\n' '[Service]' {line} | "
+                f"sudo tee {path} && {restart}",
+                f"sudo rm -f {path} && {restart}")
+    if sys.platform.startswith("win"):
+        return f"setx {name} {value}", f"reg delete HKCU\\Environment /v {name} /f"
+    if sys.platform == "darwin":
+        return f"launchctl setenv {name} {value}", f"launchctl unsetenv {name}"
+    return f"export {name}={value}", f"unset {name}"
+
+
+def _tuned_model_command(model: str, options: dict) -> str | None:
+    """Command that creates a copy of `model` with `options` built in (Linux/macOS)."""
+    if not options or model.endswith("-tuned") or sys.platform.startswith("win"):
+        return None
+    copy = f"{model}-tuned" if ":" in model.rsplit("/", 1)[-1] else f"{model}:tuned"
+    lines = " ".join(shlex.quote(line) for line in
+                     [f"FROM {model}"] + [f"PARAMETER {k} {v}" for k, v in options.items()])
+    return (f"f=$(mktemp) && printf '%s\\n' {lines} > \"$f\" && "
+            f"ollama create {shlex.quote(copy)} -f \"$f\"; rm -f \"$f\"")
+
+
+def _copy_box(command: str | None) -> str:
+    if not command:
+        return '<span class="muted">—</span>'
+    return (f'<div class="cmd"><code>{html.escape(command)}</code>'
+            f'<button type="button" class="copy">Copy</button></div>')
 
 
 def collect_ollama_settings() -> list[dict]:
@@ -138,6 +185,8 @@ def collect_ollama_settings() -> list[dict]:
             "value": value if value not in (None, "") else None,
             "effect": effect,
             "set_via": set_via,
+            "commands": (_setting_commands(name, example, service is not None)
+                         if example is not None else None),
         })
     return out
 
@@ -224,7 +273,12 @@ def render_html(payload: dict) -> str:
     settings_rows = []
     settings = collect_ollama_settings()
     for st in settings:
-        set_via_cell = (f'<code>{html.escape(st["set_via"])}</code>' if st["set_via"] else '<span class="muted">managed via Ollama config</span>')
+        if st["commands"]:
+            set_cmd, undo_cmd = st["commands"]
+            set_via_cell = (f'{_copy_box(set_cmd)}<details><summary>Undo</summary>'
+                            f'{_copy_box(undo_cmd)}</details>')
+        else:
+            set_via_cell = '<span class="muted">managed via Ollama config</span>'
         if st["value"] is not None:
             value_cell = f'<code class="val">{_esc(st["value"])}</code>'
         else:
@@ -247,13 +301,14 @@ def render_html(payload: dict) -> str:
           <td>{_esc(describe(s['tuning']))}</td>
           <td><code class="val">{_esc(describe(rec['options']))}</code></td>
           <td class="effect">{_esc(rec['reason'])}</td>
+          <td>{_copy_box(_tuned_model_command(s['model'], rec['options']))}</td>
         </tr>""")
     rec_section = f"""
   <section style="margin-top:1.5rem;">
     <h2>Recommended settings <span class="h-sub">— starting points based on this computer's hardware</span></h2>
-    <p class="note">Set these in the app's Tuning tab, then sweep again to confirm they help. ctx = <code>num_ctx</code>, gpu = <code>num_gpu</code>, threads = <code>num_thread</code>.</p>
+    <p class="note">Set these on the app's Tuning page, or paste a command into a terminal to create a copy of the model with the settings built in (its name ends in <code>-tuned</code>; the original is unchanged). Then sweep again to confirm they help. ctx = <code>num_ctx</code>, gpu = <code>num_gpu</code>, threads = <code>num_thread</code>.</p>
     <table class="settings">
-      <thead><tr><th>Model</th><th>Used in this sweep</th><th>Recommended</th><th>Why</th></tr></thead>
+      <thead><tr><th>Model</th><th>Used in this sweep</th><th>Recommended</th><th>Why</th><th>Command: create a tuned copy</th></tr></thead>
       <tbody>{''.join(rec_rows)}</tbody>
     </table>
   </section>""" if rec_rows else ""
@@ -279,7 +334,7 @@ def render_html(payload: dict) -> str:
   }}
   * {{ box-sizing: border-box; }}
   body {{ background: var(--bg); color: var(--text); font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; margin: 0; line-height: 1.55; }}
-  .wrap {{ max-width: 1280px; margin: 0 auto; padding: 2rem 1.5rem 4rem; }}
+  .wrap {{ max-width: 1440px; margin: 0 auto; padding: 2rem 1.5rem 4rem; }}
   header.hero {{ border-bottom: 1px solid var(--line); padding-bottom: 1.5rem; margin-bottom: 1.5rem; }}
   h1 {{ font-size: 1.9rem; margin: 0 0 .4rem; letter-spacing: -0.02em; }}
   h1 .sub {{ color: var(--muted); font-weight: 400; font-size: 1.05rem; }}
@@ -302,12 +357,12 @@ def render_html(payload: dict) -> str:
   table.settings td {{ padding: .55rem .6rem; border-bottom: 1px solid var(--line); }}
 
   table.leader tr:hover td, table.detail tr:hover td, table.settings tr:hover td {{ background: var(--card2); }}
-  .model {{ font-weight: 600; word-break: break-all; }}
+  .model {{ font-weight: 600; overflow-wrap: anywhere; min-width: 150px; }}
   .muted {{ color: var(--muted); font-style: italic; }}
   .warn {{ color: var(--warn); }}
   .val {{ color: var(--accent2); font-size: .85rem; word-break: break-all; }}
   .err {{ color: var(--err); font-size: .82rem; word-break: break-all; }}
-  .err-col {{ max-width: 280px; }}
+  .err-col {{ max-width: 280px; }} .err-col .err {{ display: block; min-width: 170px; max-height: 9em; overflow-y: auto; }}
   .row-error td {{ opacity: .78; }}
   .row-error:hover td {{ background: rgba(255,107,107,.06); }}
 
@@ -336,6 +391,12 @@ def render_html(payload: dict) -> str:
   .model-card h3 {{ font-size: 1.05rem; margin: 0; font-weight: 650; }}
   .badge {{ background: var(--card2); border: 1px solid var(--line); color: var(--muted); padding: .15rem .5rem; border-radius: 999px; font-size: .75rem; }}
   .error-note {{ color: var(--warn); font-size: .82rem; background: rgba(255,180,84,.08); border: 1px solid rgba(255,180,84,.25); border-radius: 8px; padding: .45rem .7rem; margin: .4rem 0; }}
+
+  .cmd {{ display: flex; align-items: flex-start; gap: .5rem; min-width: 340px; }}
+  .cmd code {{ flex: 1; background: #0b0e13; border: 1px solid var(--line); border-radius: 6px; padding: .4rem .55rem; font-size: .76rem; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }}
+  .copy {{ background: var(--card2); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: .35rem .7rem; font-size: .78rem; cursor: pointer; min-width: 74px; }}
+  .copy:hover {{ border-color: var(--accent); }}
+  details {{ margin-top: .4rem; }} summary {{ color: var(--muted); font-size: .76rem; cursor: pointer; margin-bottom: .3rem; }}
 
   footer {{ margin-top: 2rem; color: var(--muted); font-size: .8rem; border-top: 1px solid var(--line); padding-top: 1rem; }}
   .legend {{ display: flex; align-items: center; gap: .4rem; color: var(--muted); font-size: .75rem; margin: .3rem 0 1.2rem; }}
@@ -371,9 +432,9 @@ def render_html(payload: dict) -> str:
 {rec_section}
   <section style="margin-top:1.5rem;">
     <h2>Ollama server settings <span class="h-sub">— apply to every model</span></h2>
-    <p class="note">{_esc(settings_help())} Unset values are shown as <em>not set</em>; the server uses its own default.</p>
+    <p class="note">Copy a command and paste it into a terminal. {_esc(command_note())} The values are examples, so change them first if you want something else. Unset values are shown as <em>not set</em>; the server uses its own default.</p>
     <table class="settings">
-      <thead><tr><th>Setting</th><th>Value</th><th>Effect</th><th>Example</th></tr></thead>
+      <thead><tr><th>Setting</th><th>Value</th><th>Effect</th><th>Command</th></tr></thead>
       <tbody>{''.join(settings_rows)}</tbody>
     </table>
   </section>
@@ -389,6 +450,27 @@ def render_html(payload: dict) -> str:
     <a href="summary.csv" style="color:var(--accent2);">summary.csv</a> · <a href="report.md" style="color:var(--accent2);">report.md</a>
   </footer>
 </div>
+<script>
+document.addEventListener("click", async (event) => {{
+  const button = event.target.closest(".copy");
+  if (!button) return;
+  const code = button.previousElementSibling;
+  let ok = false;
+  try {{
+    await navigator.clipboard.writeText(code.textContent);
+    ok = true;
+  }} catch (e) {{  // clipboard API unavailable: select the text and use the old way
+    const range = document.createRange();
+    range.selectNodeContents(code);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    ok = document.execCommand("copy");
+  }}
+  button.textContent = ok ? "Copied" : "Press Ctrl+C";
+  setTimeout(() => {{ button.textContent = "Copy"; }}, 1800);
+}});
+</script>
 </body>
 </html>"""
 

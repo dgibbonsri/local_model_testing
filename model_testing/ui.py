@@ -1,0 +1,280 @@
+"""Look and feel for the desktop app: dark ttk theme and reusable widgets."""
+from __future__ import annotations
+
+import tkinter as tk
+from tkinter import font as tkfont, ttk
+
+# Same palette as the HTML report.
+BG, CARD, CARD2, LINE = "#0f1216", "#171c23", "#222a34", "#2f3946"
+TEXT, MUTED = "#e6e9ee", "#9aa5b3"
+ACCENT, ACCENT_HOVER, ON_ACCENT = "#4cc2a5", "#63d6b9", "#07211b"
+BLUE, WARN, ERR, OK = "#6aa9ff", "#ffb454", "#ff7b7b", "#57d98a"
+SELECT = "#24443f"
+
+
+def _tick_image(root, size: int, fill: str, border: str, tick: str | None) -> tk.PhotoImage:
+    """A checkbox drawn pixel by pixel (the built-in one shows an X, which reads as 'off')."""
+    line = max(1, size // 14)
+    # The tick is two strokes, given as fractions of the box.
+    strokes = [((0.24, 0.52), (0.43, 0.71)), ((0.43, 0.71), (0.78, 0.30))]
+    thick = size * 0.075
+
+    def on_tick(x, y):
+        for (x1, y1), (x2, y2) in strokes:
+            x1, y1, x2, y2 = x1 * size, y1 * size, x2 * size, y2 * size
+            dx, dy = x2 - x1, y2 - y1
+            t = max(0.0, min(1.0, ((x - x1) * dx + (y - y1) * dy) / (dx * dx + dy * dy)))
+            if (x - x1 - t * dx) ** 2 + (y - y1 - t * dy) ** 2 <= thick * thick:
+                return True
+        return False
+
+    image = tk.PhotoImage(master=root, width=size, height=size)
+    rows = []
+    for y in range(size):
+        edge_y = y < line or y >= size - line
+        rows.append("{" + " ".join(
+            tick if tick and on_tick(x + 0.5, y + 0.5)
+            else border if edge_y or x < line or x >= size - line else fill
+            for x in range(size)) + "}")
+    image.put(" ".join(rows))
+    return image
+
+
+def apply_theme(root: tk.Tk, scale: float) -> None:
+    def px(n):
+        return int(n * scale)
+
+    base = tkfont.nametofont("TkDefaultFont")
+    mono = tkfont.nametofont("TkFixedFont")
+    family, size = base.actual("family"), abs(base.actual("size"))
+    root.fonts = {
+        "title": tkfont.Font(root, family=family, size=size + 5, weight="bold"),
+        "head": tkfont.Font(root, family=family, size=size + 1, weight="bold"),
+        "bold": tkfont.Font(root, family=family, size=size, weight="bold"),
+        "small": tkfont.Font(root, family=family, size=max(size - 1, 7)),
+        "mono": mono,
+    }
+    root.configure(background=BG)
+    # The drop-down list of a Combobox is a classic Tk widget.
+    for key, value in (("background", CARD2), ("foreground", TEXT),
+                       ("selectBackground", SELECT), ("selectForeground", TEXT)):
+        root.option_add(f"*TCombobox*Listbox.{key}", value)
+
+    st = ttk.Style(root)
+    st.theme_use("clam")
+    st.configure(".", background=BG, foreground=TEXT, bordercolor=LINE, lightcolor=CARD,
+                 darkcolor=CARD, troughcolor=BG, focuscolor=ACCENT, insertcolor=TEXT,
+                 selectbackground=SELECT, selectforeground=TEXT, fieldbackground=CARD2)
+    st.map(".", foreground=[("disabled", "#5d6875")])
+
+    st.configure("Card.TFrame", background=CARD, bordercolor=LINE, borderwidth=1, relief="solid")
+    st.configure("Plain.TFrame", background=CARD)
+    st.configure("Card.TLabel", background=CARD)
+    st.configure("Muted.TLabel", background=CARD, foreground=MUTED)
+    st.configure("Head.TLabel", background=CARD, font=root.fonts["head"])
+    st.configure("BgMuted.TLabel", foreground=MUTED)
+    st.configure("Title.TLabel", font=root.fonts["title"])
+
+    pad = (px(12), px(6))
+    st.configure("TButton", background=CARD2, bordercolor=LINE, lightcolor=CARD2,
+                 darkcolor=CARD2, padding=pad, relief="flat")
+    st.map("TButton", background=[("disabled", CARD), ("active", "#2e3845")],
+           bordercolor=[("focus", ACCENT)])
+    st.configure("Accent.TButton", background=ACCENT, foreground=ON_ACCENT, bordercolor=ACCENT,
+                 lightcolor=ACCENT, darkcolor=ACCENT, font=root.fonts["bold"])
+    st.map("Accent.TButton", background=[("disabled", CARD2), ("active", ACCENT_HOVER)],
+           foreground=[("disabled", "#5d6875")], bordercolor=[("disabled", LINE)],
+           lightcolor=[("disabled", CARD2)], darkcolor=[("disabled", CARD2)])
+    st.configure("Danger.TButton", foreground=ERR)
+    for name, fg in (("Nav.TButton", MUTED), ("NavOn.TButton", TEXT)):
+        on = name == "NavOn.TButton"
+        color = CARD2 if on else BG
+        st.configure(name, background=color, foreground=fg, bordercolor=color, lightcolor=color,
+                     darkcolor=color, padding=(px(16), px(7)),
+                     font=root.fonts["bold"] if on else base)
+        st.map(name, background=[("active", CARD2)], bordercolor=[("focus", ACCENT)])
+
+    box = px(16)
+    root.tick_images = [_tick_image(root, box, CARD2, MUTED, None),  # kept so Tk can use them
+                        _tick_image(root, box, ACCENT, ACCENT, ON_ACCENT)]
+    st.element_create("Tick.indicator", "image", root.tick_images[0],
+                      ("selected", root.tick_images[1]), width=box + px(6), sticky="w")
+    st.layout("TCheckbutton", [("Checkbutton.padding", {"sticky": "nswe", "children": [
+        ("Tick.indicator", {"side": "left", "sticky": ""}),
+        ("Checkbutton.focus", {"side": "left", "sticky": "w", "children": [
+            ("Checkbutton.label", {"sticky": "nswe"})]})]})])
+    st.configure("TCheckbutton", background=CARD, padding=px(2))
+    st.map("TCheckbutton", background=[("active", CARD)])
+    for name in ("TEntry", "TSpinbox", "TCombobox"):
+        st.configure(name, fieldbackground=CARD2, foreground=TEXT, background=CARD2,
+                     arrowcolor=TEXT, bordercolor=LINE, lightcolor=CARD2, darkcolor=CARD2,
+                     padding=px(4), arrowsize=px(12))
+        st.map(name, bordercolor=[("focus", ACCENT)], lightcolor=[("focus", CARD2)],
+               fieldbackground=[("readonly", CARD2)], background=[("active", LINE)])
+    for name in ("Vertical.TScrollbar", "Horizontal.TScrollbar"):
+        st.configure(name, background=LINE, troughcolor=CARD, bordercolor=CARD, lightcolor=LINE,
+                     darkcolor=LINE, arrowcolor=MUTED, gripsize=0, arrowsize=px(11))
+        st.map(name, background=[("disabled", CARD), ("active", "#435062")],
+               lightcolor=[("disabled", CARD)], darkcolor=[("disabled", CARD)],
+               arrowcolor=[("disabled", CARD)])
+    st.configure("Treeview", background=CARD, fieldbackground=CARD, foreground=TEXT,
+                 bordercolor=CARD, lightcolor=CARD, darkcolor=CARD, borderwidth=0,
+                 rowheight=base.metrics("linespace") + px(10))
+    st.map("Treeview", background=[("selected", SELECT)], foreground=[("selected", TEXT)])
+    st.configure("Treeview.Heading", background=CARD, foreground=MUTED, relief="flat",
+                 font=root.fonts["small"], padding=(px(4), px(6)), bordercolor=CARD,
+                 lightcolor=CARD, darkcolor=CARD)
+    st.map("Treeview.Heading", background=[("active", CARD2)], foreground=[("active", TEXT)])
+    st.configure("Horizontal.TProgressbar", background=ACCENT, troughcolor=CARD2,
+                 bordercolor=CARD2, lightcolor=ACCENT, darkcolor=ACCENT, thickness=px(10))
+    st.configure("TPanedwindow", background=BG)
+    st.configure("Sash", sashthickness=px(8), gripcount=0, background=BG)
+
+
+def card(parent, title: str | None = None, px=int) -> ttk.Frame:
+    """A bordered panel. Pack or grid the returned frame's `.outer`; fill the frame itself."""
+    outer = ttk.Frame(parent, style="Card.TFrame", padding=px(12))
+    if title:
+        ttk.Label(outer, text=title, style="Head.TLabel").pack(anchor="w", pady=(0, px(6)))
+    inner = ttk.Frame(outer, style="Plain.TFrame")
+    inner.pack(fill="both", expand=True)
+    inner.outer = outer
+    return inner
+
+
+def text_box(parent, root, height=6, mono=False) -> tk.Text:
+    """Read-only dark text area with a scrollbar and a few text styles."""
+    frame = ttk.Frame(parent, style="Plain.TFrame")
+    text = tk.Text(frame, height=height, wrap="word", state="disabled", background=CARD,
+                   foreground=TEXT, borderwidth=0, highlightthickness=0, insertbackground=TEXT,
+                   selectbackground=SELECT, selectforeground=TEXT,
+                   font=root.fonts["mono"] if mono else "TkDefaultFont")
+    sb = ttk.Scrollbar(frame, command=text.yview)
+    text.configure(yscrollcommand=sb.set)
+    sb.pack(side="right", fill="y")
+    text.pack(side="left", fill="both", expand=True)
+    text.tag_configure("head", font=root.fonts["head"], spacing1=8, spacing3=4)
+    text.tag_configure("muted", foreground=MUTED)
+    text.tag_configure("error", foreground=ERR)
+    text.tag_configure("warn", foreground=WARN)
+    text.tag_configure("ok", foreground=OK)
+    text.tag_configure("mono", font=root.fonts["mono"])
+    text.outer = frame
+    return text
+
+
+def set_text(widget: tk.Text, parts) -> None:
+    """Replace the contents with (text, tag) pairs."""
+    widget.configure(state="normal")
+    widget.delete("1.0", "end")
+    for text, tag in parts:
+        widget.insert("end", text, tag or ())
+    widget.configure(state="disabled")
+
+
+class Table(ttk.Frame):
+    """Treeview with click-to-sort headings and scrollbars that keeps its selection.
+
+    columns: (key, heading, width, anchor, stretch). Rows: {"id", "cells": {key: text},
+    "sort": {key: raw value}, "tags"}. Missing sort values always go last.
+    """
+
+    def __init__(self, parent, columns, px, height=6, on_select=None):
+        super().__init__(parent, style="Plain.TFrame")
+        self.columns, self.rows, self.on_select = columns, [], on_select
+        self.sort_key, self.sort_desc = None, False
+        # Left-aligned text right after a right-aligned number needs a gap.
+        self.indent = {b[0]: "    " for a, b in zip(columns, columns[1:])
+                       if a[3] == "e" and b[3] == "w"}
+        self.tree = ttk.Treeview(self, columns=[c[0] for c in columns], show="headings",
+                                 height=height, selectmode="browse")
+        for key, heading, width, anchor, stretch in columns:
+            self.tree.heading(key, text=self.indent.get(key, "") + heading, anchor=anchor,
+                              command=lambda k=key: self.sort_by(k))
+            self.tree.column(key, width=px(width), minwidth=px(min(width, 50)),
+                             anchor=anchor, stretch=stretch)
+        ysb = ttk.Scrollbar(self, command=self.tree.yview)
+        xsb = ttk.Scrollbar(self, orient="horizontal", command=self.tree.xview)
+        self.tree.configure(yscrollcommand=lambda *a: self._auto(ysb, *a),
+                            xscrollcommand=lambda *a: self._auto(xsb, *a))
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(0, weight=1)
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        ysb.grid(row=0, column=1, sticky="ns")
+        xsb.grid(row=1, column=0, sticky="ew")
+        self.tree.tag_configure("error", foreground=ERR)
+        self.tree.tag_configure("muted", foreground=MUTED)
+        self.tree.tag_configure("best", foreground=ACCENT)
+        self.tree.tag_configure("active", foreground=BLUE)
+        if on_select:
+            self.tree.bind("<<TreeviewSelect>>", lambda _e: on_select())
+
+    @staticmethod
+    def _auto(sb, first, last):
+        """Hide a scrollbar while everything fits."""
+        sb.set(first, last)
+        if float(first) <= 0 and float(last) >= 1:
+            sb.grid_remove()
+        else:
+            sb.grid()
+
+    def selected(self) -> str | None:
+        chosen = self.tree.selection()
+        return chosen[0] if chosen else None
+
+    def show_columns(self, keys) -> None:
+        """Show only these columns, in this order."""
+        self.tree.configure(displaycolumns=list(keys))
+        if self.sort_key not in keys:
+            self.sort_key = None
+
+    def select(self, row_id: str) -> None:
+        if self.tree.exists(row_id):
+            self.tree.selection_set(row_id)
+            self.tree.see(row_id)
+
+    def set_rows(self, rows) -> None:
+        self.rows = list(rows)
+        self._draw()
+
+    def update_cells(self, row_id: str, tags=None, **cells) -> None:
+        for row in self.rows:
+            if row["id"] == row_id:
+                row["cells"].update(cells)
+                if tags is not None:
+                    row["tags"] = tags
+                self.tree.item(row_id, values=self._values(row), tags=row.get("tags") or ())
+
+    def sort_by(self, key: str) -> None:
+        # Numbers start with the biggest first, text from A to Z.
+        numeric = any(isinstance(r["sort"].get(key), (int, float)) for r in self.rows)
+        self.sort_desc = (not self.sort_desc) if key == self.sort_key else numeric
+        self.sort_key = key
+        self._draw()
+
+    def _values(self, row):
+        return [self.indent.get(c[0], "") + str(row["cells"].get(c[0], "")) for c in self.columns]
+
+    def _draw(self) -> None:
+        keep, rows, key = self.selected(), self.rows, self.sort_key
+        if key:
+            def raw(row):
+                value = row["sort"].get(key, row["cells"].get(key))
+                return value.lower() if isinstance(value, str) else value
+            known = [r for r in rows if raw(r) is not None]
+            known.sort(key=raw, reverse=self.sort_desc)
+            rows = known + [r for r in rows if raw(r) is None]
+        for col, heading, *_ in self.columns:
+            arrow = ("  ▼" if self.sort_desc else "  ▲") if col == key else ""
+            self.tree.heading(col, text=self.indent.get(col, "") + heading + arrow)
+        self.tree.delete(*self.tree.get_children())
+        for row in rows:
+            self.tree.insert("", "end", iid=row["id"], values=self._values(row),
+                             tags=row.get("tags") or ())
+        ids = [r["id"] for r in rows]
+        if ids:
+            choice = keep if keep in ids else ids[0]
+            self.tree.selection_set(choice)
+            self.tree.see(choice)
+        elif self.on_select:
+            self.on_select()

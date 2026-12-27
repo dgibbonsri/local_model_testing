@@ -9,18 +9,20 @@ standardized performance test per model, and saves structured results.
 
 ## Quick start
 
-**GUI (recommended):** double-click `launch.bat` on Windows or run
-`./launch.sh` on Linux/macOS. The launcher opens a small GUI where you can:
+**App (recommended):** double-click `launch.bat` on Windows or run
+`./launch.sh` on Linux/macOS. It has three pages:
 
-- point at an Ollama host and refresh the model list
-- choose which models to include (checklist, all selected by default)
-- set runs per prompt, timeout, and the prompt suite
-- enable verbose output / stop-on-error
-- watch progress live
-- view the results in a built-in Report tab (leaderboard, per-model detail,
-  and current Ollama performance settings) — auto-selected when a sweep finishes
-- open the HTML report in the browser
-- view previous sweeps: pick one from the list at the top of the Report tab
+- **Run** - tick the models and prompts to test, then Run. Shows progress, a
+  rough time estimate and an optional log. Stop ends a sweep early and saves the
+  models that finished.
+- **Results** - every run from every saved sweep in one sortable table, with the
+  settings used and the change since the model's previous comparable run. Pick a
+  model to compare only its runs, or a sweep to see its leaderboard. The HTML report
+  opens for the selected row's sweep.
+- **Tuning** - settings per model with recommendations, plus copyable commands for
+  Ollama's server settings (see [Tuning](#tuning)).
+
+Shortcuts: F5 refreshes the model list, Ctrl+Enter starts a sweep, Space ticks a model.
 
 **CLI:**
 ```
@@ -36,12 +38,13 @@ python -m model_testing --verbose
 - `--exclude name1,name2` — skip models
 - `--stop-on-error` — abort at first model error (default: continue)
 - `--tuning saved|recommended|none` — per-model settings to use (default `saved`,
-  i.e. those set in the app's Tuning tab)
+  i.e. those set on the app's Tuning page)
 - `--verbose` — print per-run progress
 
 ## Output
 `results/<timestamp>/` containing:
-- `results.json` — full machine-readable data
+- `results.json` — full machine-readable data, including the Ollama server settings
+  in use when Ollama runs on this computer
 - `report.md` — human-readable leaderboard + per-prompt detail
 - `report.html` — self-contained, view-in-any-browser report:
   - leaderboard sorted by overall median tok/s (relative-speed bars)
@@ -53,7 +56,7 @@ python -m model_testing --verbose
 - `summary.csv` — one row per model
 
 ## Tuning
-The app's **Tuning** tab sets context size (`num_ctx`), GPU layers (`num_gpu`) and
+The app's **Tuning** page sets context size (`num_ctx`), GPU layers (`num_gpu`) and
 CPU threads (`num_thread`) per model, recommends values for this computer, and
 explains how to make them permanent. "Save as Ollama model" creates a copy with
 the settings built in. Recommendations are rules of thumb based on model size, GPU

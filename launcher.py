@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Graphical launcher for the local-model performance sweep.
+"""Desktop app for the local-model performance sweep.
 
 Run with:  python launcher.py   (or double-click launch.bat / run ./launch.sh)
 """
@@ -14,668 +14,878 @@ import time
 import tkinter as tk
 from tkinter import messagebox, simpledialog, ttk
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, ROOT)
 
+from model_testing import tuning, ui
+from model_testing.html_report import collect_ollama_settings, command_note
 from model_testing.metrics import fmt_seconds, fmt_size_gb
-from model_testing.ollama_client import list_models, OllamaError
+from model_testing.ollama_client import Cancelled, list_models, OllamaError
 from model_testing.prompts import PROMPTS
-from model_testing.runner import run_model
-from model_testing.report import list_reports, load_report, write_reports
-from model_testing.html_report import collect_ollama_settings, settings_help
-from model_testing import tuning
+from model_testing.report import (
+    current_html, list_reports, load_report, sweep_time, write_reports)
+from model_testing.runner import count_steps, run_model
+
+DEFAULT_HOST = "http://localhost:11434"
+ALL_SWEEPS, ALL_MODELS = "All sweeps", "All models"
+UNREADABLE = (OSError, ValueError, KeyError, TypeError, AttributeError)
+
+
+def fmt_speed(value) -> str:
+    return f"{value:.1f}" if isinstance(value, (int, float)) else "—"
+
+
+def fmt_change(percent) -> str:
+    if percent is None:
+        return "—"
+    return "0%" if abs(percent) < 0.5 else f"{percent:+.0f}%"
+
+
+def prompt_ids(summary: dict) -> frozenset:
+    return frozenset(p["prompt_id"] for p in summary["prompts"])
+
+
+def fmt_duration(seconds: float) -> str:
+    seconds = int(seconds)
+    if seconds < 60:
+        return f"{seconds} s"
+    minutes = round(seconds / 60)
+    return f"{minutes} min" if minutes < 60 else f"{minutes // 60} h {minutes % 60} min"
+
+
+def open_path(path: str) -> None:
+    if sys.platform.startswith("win"):
+        os.startfile(path)  # noqa: S606 - intentional, local file
+    else:
+        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", path])
 
 
 class LauncherApp(tk.Tk):
+    out_dir = os.path.join(ROOT, "results")
+    tuning_path = os.path.join(ROOT, "tuning.json")
+
     def __init__(self):
-        super().__init__()
+        super().__init__(className="Model-sweep")
         self.title("Model Performance Sweep")
         # Fonts follow the display's DPI, so sizes given in pixels have to as well.
         self.ui_scale = max(1.0, self.winfo_fpixels("1i") / 96.0)
-        width = min(self._px(1000), int(self.winfo_screenwidth() * 0.95))
-        height = min(self._px(860), int(self.winfo_screenheight() * 0.88))
+        width = min(self.px(1120), int(self.winfo_screenwidth() * 0.95))
+        height = min(self.px(800), int(self.winfo_screenheight() * 0.88))
         self.geometry(f"{width}x{height}")
-        self.minsize(min(self._px(680), width), min(self._px(480), height))
-        self.resizable(True, True)
+        self.minsize(min(self.px(980), width), min(self.px(680), height))
+        ui.apply_theme(self, self.ui_scale)
 
-        self._queue: queue.Queue = queue.Queue()
-        self.models = []           # list of model dataclasses (or dicts)
-        self.model_var = {}        # name -> BooleanVar for the checklist
-        self.prompt_var = {}       # prompt id -> BooleanVar
-        self.out_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "results")
-        self.last_report = None    # report shown on the Report tab
-        self.finished_dir = None   # folder of the sweep that just finished
-        self.report_paths = {}     # picker label -> sweep folder
+        self.events: queue.Queue = queue.Queue()  # worker threads -> main thread
+        self.models = []           # installed models (ModelInfo)
+        self.included = {}         # model name -> ticked on the Run page?
+        self.live = {}             # model name -> status text during a sweep
+        self.host = DEFAULT_HOST   # host the model list came from
+        self.refresh_id = 0        # so a slow, outdated reply is ignored
         self.running = False
-        self.tuning_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tuning.json")
+        self.stop_event = threading.Event()
+        self.reports = {}          # sweep folder -> loaded report, newest first
+        self.report_labels = {}    # picker label -> sweep folder
+        self.report = None         # sweep of the row selected on the Results page
+        self.board_runs = {}       # Results row -> (sweep folder, summary)
+        self.hardware = tuning.detect_hardware()
         self.tuning = {}           # model name -> {option: value}
         self.recommended = {}      # model name -> (options, reason)
-        self.hardware = tuning.detect_hardware()
+        self.settings_items = {}   # server setting name -> details
 
         self._build_ui()
         try:
             self.tuning = tuning.load_tuning(self.tuning_path)
         except ValueError as e:
-            messagebox.showwarning("Tuning settings ignored", str(e))
-        self.refresh_reports()
-        self.after(100, self.refresh_models)
-        self._poll_queue()
+            self.notify(f"Tuning settings ignored. {e}", "warn")
+        self.reload_reports()
+        self.load_server_settings()
+        self.refresh_models()
+        self.protocol("WM_DELETE_WINDOW", self.quit_app)
+        self.bind("<F5>", lambda _e: self.refresh_models())
+        self.bind("<Control-Return>", lambda _e: self.start_run())
+        self._poll_events()
 
-    # ---------------- UI ----------------
-
-    def _px(self, size: int) -> int:
+    def px(self, size: float) -> int:
         return int(size * self.ui_scale)
 
-    def _scrollable(self, parent):
-        """Return a frame inside `parent` that scrolls when the window is too short for it."""
-        canvas = tk.Canvas(parent, highlightthickness=0, borderwidth=0,
-                           background=ttk.Style().lookup("TFrame", "background") or "#d9d9d9")
-        sb = ttk.Scrollbar(parent, command=canvas.yview)
-        canvas.configure(yscrollcommand=sb.set)
-        sb.pack(side="right", fill="y")
-        canvas.pack(side="left", fill="both", expand=True)
-        inner = ttk.Frame(canvas)
-        window = canvas.create_window(0, 0, anchor="nw", window=inner)
-
-        def fit(_event=None):
-            height = max(inner.winfo_reqheight(), canvas.winfo_height())
-            canvas.itemconfigure(window, width=canvas.winfo_width(), height=height)
-            canvas.configure(scrollregion=(0, 0, canvas.winfo_width(), height))
-        inner.bind("<Configure>", fit)
-        canvas.bind("<Configure>", fit)
-
-        def wheel(event, step=None):
-            # Lists and text boxes scroll themselves.
-            if (str(event.widget).startswith(str(canvas))
-                    and event.widget.winfo_class() not in ("Text", "Treeview", "TSpinbox")):
-                canvas.yview_scroll(step or (-1 if event.delta > 0 else 1), "units")
-        canvas.configure(yscrollincrement=self._px(30))
-        self.bind_all("<MouseWheel>", wheel, add="+")
-        if self.tk.call("tk", "windowingsystem") == "x11":
-            self.bind_all("<Button-4>", lambda e: wheel(e, -1), add="+")
-            self.bind_all("<Button-5>", lambda e: wheel(e, 1), add="+")
-        return inner
+    # ================ layout ================
 
     def _build_ui(self):
-        self.notebook = ttk.Notebook(self)
-        self.notebook.pack(fill="both", expand=True, padx=10, pady=(10, 0))
+        px = self.px
+        header = ttk.Frame(self, padding=(px(16), px(12), px(16), px(8)))
+        header.pack(fill="x")
+        ttk.Label(header, text="Model Sweep", style="Title.TLabel").pack(side="left",
+                                                                         padx=(0, px(20)))
+        self.nav = {}
+        for key, label in (("run", "Run"), ("results", "Results"), ("tuning", "Tuning")):
+            btn = ttk.Button(header, text=label, command=lambda k=key: self.show_page(k))
+            btn.pack(side="left", padx=(0, px(4)))
+            self.nav[key] = btn
+        self.refresh_btn = ttk.Button(header, text="Refresh", command=self.refresh_models)
+        self.refresh_btn.pack(side="right")
+        self.host_var = tk.StringVar(value=DEFAULT_HOST)
+        entry = ttk.Entry(header, textvariable=self.host_var, width=24)
+        entry.pack(side="right", padx=px(8))
+        entry.bind("<Return>", lambda _e: self.refresh_models())
+        ttk.Label(header, text="Ollama", style="BgMuted.TLabel").pack(side="right")
+        self.dot = ttk.Label(header, text="●", foreground=ui.MUTED)
+        self.dot.pack(side="right", padx=(0, px(6)))
 
-        self.run_tab = ttk.Frame(self.notebook)
-        self.report_tab = ttk.Frame(self.notebook)
-        self.notebook.add(self.run_tab, text="▶  Run sweep")
-        self.tuning_tab = ttk.Frame(self.notebook)
-        self.notebook.add(self.tuning_tab, text="⚙  Tuning")
-        self.notebook.add(self.report_tab, text="📊  Report")
+        self.status = ttk.Label(self, text="", style="BgMuted.TLabel",
+                                padding=(px(16), px(4), px(16), px(8)))
+        self.status.pack(side="bottom", fill="x")
 
-        self._build_run_tab()
-        self._build_tuning_tab()
-        self._build_report_tab()
+        body = ttk.Frame(self, padding=(px(16), px(4), px(16), 0))
+        body.pack(fill="both", expand=True)
+        body.rowconfigure(0, weight=1)
+        body.columnconfigure(0, weight=1)
+        self.pages = {}
+        for key, build in (("run", self._build_run), ("results", self._build_results),
+                           ("tuning", self._build_tuning)):
+            page = ttk.Frame(body)
+            page.grid(row=0, column=0, sticky="nsew")
+            build(page)
+            self.pages[key] = page
+        self.show_page("run")
 
-        status_bar = ttk.Frame(self)
-        status_bar.pack(fill="x", padx=10, pady=0)
-        self.status_label = ttk.Label(status_bar, text="Ready", foreground="#555")
-        self.status_label.pack(side="left")
-        ttk.Label(status_bar, text="Reports auto-populate when a sweep finishes",
-                  foreground="#888").pack(side="right")
+    def show_page(self, key: str):
+        self.page = key
+        self.pages[key].tkraise()
+        for name, btn in self.nav.items():
+            btn.configure(style="NavOn.TButton" if name == key else "Nav.TButton")
 
-    # ---------- run tab ----------
+    def notify(self, text: str, kind: str = "info"):
+        """Show a message in the status bar."""
+        colors = {"info": ui.MUTED, "ok": ui.OK, "warn": ui.WARN, "error": ui.ERR}
+        self.status.configure(text=" ".join(text.split())[:220], foreground=colors[kind])
 
-    def _build_run_tab(self):
-        tab = self._scrollable(self.run_tab)
-        pad = {"padx": 10, "pady": 4}
+    def _button_row(self, parent, buttons):
+        row = ttk.Frame(parent, style="Plain.TFrame")
+        for text, command, *style in buttons:
+            ttk.Button(row, text=text, command=command,
+                       style=style[0] if style else "TButton").pack(side="left",
+                                                                    padx=(0, self.px(6)))
+        return row
 
-        # ---- connection ----
-        conn = ttk.LabelFrame(tab, text="Connection")
-        conn.pack(fill="x", **pad)
-        ttk.Label(conn, text="Host").grid(row=0, column=0, sticky="w", padx=8, pady=6)
-        self.host_var = tk.StringVar(value="http://localhost:11434")
-        ttk.Entry(conn, textvariable=self.host_var).grid(row=0, column=1, sticky="ew", padx=8, pady=6)
-        conn.columnconfigure(1, weight=1)
-        ttk.Button(conn, text="Refresh", command=self.refresh_models).grid(
-            row=0, column=2, padx=8, pady=6)
+    # ---------------- Run page ----------------
 
-        # ---- options ----
-        opts = ttk.LabelFrame(tab, text="Options")
-        opts.pack(fill="x", **pad)
-        ttk.Label(opts, text="Runs per prompt").grid(row=0, column=0, sticky="w", padx=8, pady=6)
-        self.runs_var = tk.IntVar(value=3)
-        ttk.Spinbox(opts, from_=1, to=10, textvariable=self.runs_var, width=5).grid(
-            row=0, column=1, sticky="w", pady=6)
-        ttk.Label(opts, text="Timeout (s)").grid(row=0, column=2, sticky="w", padx=(16, 2), pady=6)
-        self.timeout_var = tk.DoubleVar(value=180.0)
-        ttk.Spinbox(opts, from_=10, to=600, increment=10, textvariable=self.timeout_var, width=6).grid(
-            row=0, column=3, sticky="w", pady=6)
-        self.verbose_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(opts, text="Verbose output", variable=self.verbose_var).grid(
-            row=0, column=4, sticky="w", padx=(16, 0), pady=6)
-        self.stop_on_error_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(opts, text="Stop on first error", variable=self.stop_on_error_var).grid(
-            row=0, column=5, sticky="w", padx=(16, 8), pady=6)
-        self.smartness_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(opts, text="Run smartness tests", variable=self.smartness_var).grid(
-            row=0, column=6, sticky="w", padx=(16, 0), pady=6)
-        self.use_tuning_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(opts, text="Use tuning settings (see Tuning tab)",
-                        variable=self.use_tuning_var).grid(
-            row=1, column=0, columnspan=4, sticky="w", padx=8, pady=(0, 6))
-
-
-        # ---- prompts ----
-        pf = ttk.LabelFrame(tab, text="Prompt suite")
-        pf.pack(fill="x", **pad)
-        for i, p in enumerate(PROMPTS):
-            var = tk.BooleanVar(value=True)
-            self.prompt_var[p["id"]] = var
-            ttk.Checkbutton(pf, text=f"{p['label']}  (max {p['max_tokens']} tokens)",
-                            variable=var).grid(row=0, column=i, sticky="w", padx=8, pady=6)
-
-        # ---- models ----
-        mf = ttk.LabelFrame(tab, text="Models  (check to include)")
-        mf.pack(fill="both", expand=True, **pad)
-        self.model_list_frame = mf
-
-        btns = ttk.Frame(tab)
-        btns.pack(fill="x", padx=10, pady=4)
-        ttk.Button(btns, text="Select all", command=self.select_all).pack(side="left", padx=(0, 6))
-        ttk.Button(btns, text="Select none", command=self.select_none).pack(side="left")
-        ttk.Button(btns, text="Refresh list", command=self.refresh_models).pack(side="right")
-
-        # ---- actions ----
-        action = ttk.Frame(tab)
-        action.pack(fill="x", padx=10, pady=(2, 8))
-        self.run_btn = ttk.Button(action, text="▶  Run sweep", command=self.start_run)
+    def _build_run(self, page):
+        px = self.px
+        # Bottom parts are packed first, so the model table is what shrinks.
+        bar = ui.card(page, px=px)
+        bar.outer.pack(side="bottom", fill="x", pady=(px(10), 0))
+        self.run_btn = ttk.Button(bar, text="▶  Run sweep", style="Accent.TButton",
+                                  command=self.start_run)
         self.run_btn.pack(side="left")
-        self.open_btn = ttk.Button(action, text="Open HTML report",
-                                   command=self.open_report, state="disabled")
-        self.open_btn.pack(side="left", padx=8)
-        ttk.Button(action, text="Quit", command=self.destroy).pack(side="right")
+        self.stop_btn = ttk.Button(bar, text="Stop", style="Danger.TButton",
+                                   command=self.stop_run, state="disabled")
+        self.stop_btn.pack(side="left", padx=px(8))
+        self.log_btn = ttk.Button(bar, text="Show log", command=self.toggle_log)
+        self.log_btn.pack(side="right")
+        progress = ttk.Frame(bar, style="Plain.TFrame")
+        progress.pack(side="left", fill="x", expand=True, padx=px(10))
+        self.progress_label = ttk.Label(progress, text="", style="Muted.TLabel")
+        self.progress_label.pack(anchor="w")
+        self.progress = ttk.Progressbar(progress, maximum=1.0)
+        self.progress.pack(fill="x", pady=(px(4), 0))
 
-        # ---- log ----
-        log_frame = ttk.LabelFrame(tab, text="Progress")
-        log_frame.pack(fill="both", expand=True, padx=10, pady=(0, 8))
-        self.log = tk.Text(log_frame, height=10, state="disabled",
-                           font=("Consolas", 10), wrap="word", bg="#0d1117", fg="#c9d1d9",
-                           insertbackground="#c9d1d9", borderwidth=0, highlightthickness=0)
-        sb = ttk.Scrollbar(log_frame, command=self.log.yview)
-        self.log.configure(yscrollcommand=sb.set)
-        self.log.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
+        self.log_card = ui.card(page, "Log", px)
+        self.log = ui.text_box(self.log_card, self, height=6, mono=True)
+        self.log.outer.pack(fill="both", expand=True)
 
-    # ---------- tuning tab ----------
+        options = ui.card(page, "Options", px)
+        options.outer.pack(side="bottom", fill="x", pady=(px(10), 0))
+        self.runs_var, self.timeout_var = tk.StringVar(value="3"), tk.StringVar(value="180")
+        self.prompt_var = {}
+        first = ttk.Frame(options, style="Plain.TFrame")
+        first.pack(fill="x")
+        ttk.Label(first, text="Prompts", style="Muted.TLabel").pack(side="left", padx=(0, px(8)))
+        for p in PROMPTS:
+            var = self.prompt_var[p["id"]] = tk.BooleanVar(value=True)
+            var.trace_add("write", lambda *_: self._update_run_summary())
+            ttk.Checkbutton(first, text=p["label"], variable=var).pack(side="left",
+                                                                       padx=(0, px(14)))
+        ttk.Label(first, text="Runs per prompt", style="Muted.TLabel").pack(side="left",
+                                                                            padx=(px(10), px(6)))
+        ttk.Spinbox(first, from_=1, to=20, width=4, textvariable=self.runs_var).pack(side="left")
+        self.runs_var.trace_add("write", lambda *_: self._update_run_summary())
+        ttk.Label(first, text="Timeout (s)", style="Muted.TLabel").pack(side="left",
+                                                                        padx=(px(16), px(6)))
+        ttk.Spinbox(first, from_=10, to=3600, increment=10, width=6,
+                    textvariable=self.timeout_var).pack(side="left")
+        second = ttk.Frame(options, style="Plain.TFrame")
+        second.pack(fill="x", pady=(px(8), 0))
+        self.use_tuning_var = tk.BooleanVar(value=True)
+        self.smartness_var = tk.BooleanVar(value=False)
+        self.stop_on_error_var = tk.BooleanVar(value=False)
+        self.verbose_var = tk.BooleanVar(value=True)
+        for text, var in (("Use my tuning settings", self.use_tuning_var),
+                          ("Smartness tests", self.smartness_var),
+                          ("Stop on first error", self.stop_on_error_var),
+                          ("Detailed log", self.verbose_var)):
+            ttk.Checkbutton(second, text=text, variable=var).pack(side="left", padx=(0, px(18)))
+        for var in (self.use_tuning_var, self.smartness_var):
+            var.trace_add("write", lambda *_: self._draw_models())
 
-    def _build_tuning_tab(self):
-        tab = self._scrollable(self.tuning_tab)
-        pad = {"padx": 10, "pady": 4}
-        ttk.Label(tab, text=self.hardware.describe()).pack(fill="x", padx=10, pady=(10, 4))
+        models = ui.card(page, px=px)
+        models.outer.pack(fill="both", expand=True)
+        top = ttk.Frame(models, style="Plain.TFrame")
+        top.pack(fill="x", pady=(0, px(6)))
+        ttk.Label(top, text="Models to test", style="Head.TLabel").pack(side="left")
+        self.run_summary = ttk.Label(top, text="", style="Muted.TLabel")
+        self.run_summary.pack(side="left", padx=px(12))
+        ttk.Button(top, text="None", command=lambda: self.include_all(False)).pack(side="right")
+        ttk.Button(top, text="All", command=lambda: self.include_all(True)).pack(
+            side="right", padx=px(6))
+        self.model_table = ui.Table(models, [
+            ("on", "", 40, "center", False), ("name", "Model", 220, "w", True),
+            ("size", "Size (GB)", 85, "e", False), ("params", "Params", 75, "e", False),
+            ("fits", "Runs on", 100, "w", False), ("settings", "Settings", 190, "w", True),
+            ("last", "Last tok/s", 95, "e", False), ("status", "Status", 200, "w", True)], px)
+        self.model_table.pack(fill="both", expand=True)
+        tree = self.model_table.tree
+        tree.bind("<ButtonRelease-1>", self._click_model)
+        tree.bind("<space>", lambda _e: self.toggle_model(self.model_table.selected()))
 
-        table = ttk.LabelFrame(tab, text="Settings per model  (click one to edit)")
-        table.pack(fill="x", **pad)
-        cols = [("Model", 230), ("Your settings", 250), ("Recommended", 250)]
-        self.tuning_table = ttk.Treeview(table, columns=[c for c, _ in cols], show="headings",
-                                         height=7, selectmode="browse")
-        for col, width in cols:
-            self.tuning_table.heading(col, text=col, anchor="w")
-            self.tuning_table.column(col, width=self._px(width), anchor="w")
-        sb = ttk.Scrollbar(table, command=self.tuning_table.yview)
-        self.tuning_table.configure(yscrollcommand=sb.set)
-        self.tuning_table.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
-        self.tuning_table.bind("<<TreeviewSelect>>", lambda _e: self._show_tuning())
+    def toggle_log(self):
+        if self.log_card.outer.winfo_manager():
+            self.log_card.outer.pack_forget()
+            self.log_btn.configure(text="Show log")
+        else:
+            self.log_card.outer.pack(side="bottom", fill="both", pady=(self.px(10), 0),
+                                     before=self.model_table.master.master)
+            self.log_btn.configure(text="Hide log")
 
-        edit = ttk.LabelFrame(tab, text="Edit  (blank = Ollama's default)")
-        edit.pack(fill="x", **pad)
+    def _click_model(self, event):
+        tree = self.model_table.tree
+        if tree.identify_region(event.x, event.y) == "cell":
+            self.toggle_model(tree.identify_row(event.y))
+
+    def toggle_model(self, name):
+        if name and not self.running:
+            self.included[name] = not self.included.get(name, True)
+            self._draw_models()
+
+    def include_all(self, on: bool):
+        if not self.running:
+            self.included = {m.name: on for m in self.models}
+            self._draw_models()
+
+    @staticmethod
+    def _fits(options: dict) -> str:
+        if not options:
+            return "—"
+        if options.get("num_gpu") == 99:
+            return "GPU"
+        return "CPU" if options.get("num_gpu") == 0 else "GPU + CPU"
+
+    def _draw_models(self):
+        speeds, rows = self._latest_speeds(), []
+        for m in self.models:
+            on = self.included.get(m.name, True)
+            options = self.tuning.get(m.name) if self.use_tuning_var.get() else None
+            fits = self._fits(self.recommended.get(m.name, ({}, ""))[0])
+            if fits == "GPU + CPU" and not self.hardware.vram_bytes:
+                fits = "CPU"
+            status = self.live.get(m.name, "")
+            rows.append({
+                "id": m.name, "tags": () if on else ("muted",),
+                "cells": {"on": "☑" if on else "☐", "name": m.name,
+                          "size": fmt_size_gb(m.size_bytes), "params": m.parameter_size or "—",
+                          "fits": fits, "settings": tuning.describe(options),
+                          "last": fmt_speed(speeds.get(m.name)), "status": status},
+                "sort": {"size": m.size_bytes, "last": speeds.get(m.name)}})
+        self.model_table.set_rows(rows)
+        self._update_run_summary()
+
+    def _selected_models(self):
+        return [m for m in self.models if self.included.get(m.name, True)]
+
+    def _update_run_summary(self):
+        if self.running:
+            return
+        chosen = self._selected_models()
+        prompts = [k for k, v in self.prompt_var.items() if v.get()]
+        try:
+            runs = max(1, int(self.runs_var.get()))
+        except ValueError:
+            runs = 1
+        total = len(chosen) * count_steps(prompts, runs, self.smartness_var.get())
+        self.run_summary.configure(text=f"{len(chosen)} of {len(self.models)} selected")
+        self.progress_label.configure(
+            text=f"Ready: {len(chosen)} models, {total} requests" if chosen and prompts
+            else "Pick at least one model and one prompt")
+
+    # ---------------- Results page ----------------
+
+    def _build_results(self, page):
+        px = self.px
+        top = ttk.Frame(page)
+        top.pack(fill="x", pady=(0, px(10)))
+        ttk.Label(top, text="Sweep", style="BgMuted.TLabel").pack(side="left", padx=(0, px(8)))
+        self.report_picker = ttk.Combobox(top, state="readonly", width=44)
+        self.report_picker.pack(side="left")
+        self.report_picker.bind("<<ComboboxSelected>>", lambda _e: self._pick_sweep())
+        ttk.Label(top, text="Model", style="BgMuted.TLabel").pack(side="left", padx=px(8))
+        self.model_picker = ttk.Combobox(top, state="readonly", width=20)
+        self.model_picker.pack(side="left")
+        self.model_picker.bind("<<ComboboxSelected>>", lambda _e: self._pick_model())
+        self.html_btn = ttk.Button(top, text="Open HTML report", style="Accent.TButton",
+                                   command=self.open_report)
+        self.html_btn.pack(side="right")
+        self.folder_btn = ttk.Button(top, text="Open folder", command=self.open_folder)
+        self.folder_btn.pack(side="right", padx=px(8))
+
+        panes = ttk.Panedwindow(page, orient="vertical")
+        panes.pack(fill="both", expand=True)
+        board = ui.card(panes, px=px)
+        self.board_title = ttk.Label(board, style="Head.TLabel")
+        self.board_title.pack(anchor="w", pady=(0, px(6)))
+        self.board = ui.Table(board, [
+            ("model", "Model", 180, "w", True), ("when", "Tested", 130, "w", False),
+            ("settings", "Settings", 190, "w", False),
+            ("speed", "Tok/s", 70, "e", False), ("bar", "", 130, "w", False),
+            ("change", "Change", 75, "e", False), ("smart", "Smartness", 85, "e", False),
+            ("sanity", "Sanity", 65, "e", False), ("size", "Size (GB)", 85, "e", False),
+            ("warmup", "Warmup (s)", 95, "e", False), ("released", "Released", 110, "w", False),
+            ("country", "Country", 100, "w", False),
+            ("server", "Server settings", 270, "w", False)],
+            px, height=7, on_select=self._show_result)
+        # Packed before the table so a small window shrinks the table, not the note.
+        self.board_note = ttk.Label(board, style="Muted.TLabel", font=self.fonts["small"])
+        self.board_note.pack(side="bottom", anchor="w", pady=(px(6), 0))
+        self.board.pack(fill="both", expand=True)
+        detail = ui.card(panes, px=px)
+        self.detail = ui.text_box(detail, self, height=9)
+        self.detail.outer.pack(fill="both", expand=True)
+        panes.add(board.outer, weight=3)
+        panes.add(detail.outer, weight=2)
+
+    def reload_reports(self):
+        """Read saved sweeps again, keeping the current view if it still exists."""
+        listed = list_reports(self.out_dir)
+        loaded = {}
+        for _, path in listed:
+            try:
+                loaded[path] = self.reports.get(path) or load_report(path)
+            except UNREADABLE:
+                continue
+        self.reports = loaded
+        self.report_labels = {label: path for label, path in listed if path in loaded}
+        labels = [ALL_SWEEPS, *self.report_labels] if loaded else []
+        models = sorted({s["model"] for r in loaded.values() for s in r["summaries"]},
+                        key=str.lower)
+        self.report_picker.configure(values=labels)
+        self.model_picker.configure(values=[ALL_MODELS, *models])
+        if self.report_picker.get() not in labels:
+            self.report_picker.set(ALL_SWEEPS if labels else "No saved sweeps yet")
+        if self.model_picker.get() not in models:
+            self.model_picker.set(ALL_MODELS)
+        self._draw_results()
+
+    def _pick_sweep(self):
+        self.model_picker.set(ALL_MODELS)
+        self._draw_results()
+
+    def _pick_model(self):
+        # One model in one sweep is a single row; its runs in every sweep are worth comparing.
+        self.report_picker.set(ALL_SWEEPS if self.reports else "No saved sweeps yet")
+        self._draw_results()
+
+    def _latest_speeds(self) -> dict:
+        speeds = {}
+        for report in self.reports.values():  # newest first
+            for s in report["summaries"]:
+                if s["overall_median_tokens_per_sec"] is not None:
+                    speeds.setdefault(s["model"], s["overall_median_tokens_per_sec"])
+        return speeds
+
+    def _earlier_run(self, path, summary):
+        """(report, summary) of the model's last run before `path` with the same prompts."""
+        paths = list(self.reports)
+        for older in paths[paths.index(path) + 1:]:
+            for s in self.reports[older]["summaries"]:
+                if (s["model"] == summary["model"] and s["overall_median_tokens_per_sec"]
+                        and prompt_ids(s) == prompt_ids(summary)):
+                    return self.reports[older], s
+        return None
+
+    def _draw_results(self):
+        only = self.report_labels.get(self.report_picker.get())
+        model = self.model_picker.get()
+        shown = [(path, s) for path, report in self.reports.items() if only in (None, path)
+                 for s in report["summaries"] if model in (ALL_MODELS, s["model"])]
+        if only:
+            self.board_title.configure(text="Leaderboard")
+            columns = ("model", "settings", "speed", "bar", "change", "smart", "sanity", "size",
+                       "warmup", "released", "country")
+            note = ("Click a heading to sort. Change compares with the model's last earlier run "
+                    "that used the same prompts.")
+        else:
+            self.board_title.configure(text="All runs" if model == ALL_MODELS
+                                       else f"All runs of {model}")
+            columns = ("model", "when", "settings", "speed", "bar", "change", "smart", "warmup",
+                       "server")
+            note = ("Newest run of each model first. Change compares with the model's run before "
+                    "it with the same prompts. Green = its fastest run.")
+            shown.sort(key=lambda run: run[1]["model"].lower())  # keeps newest first per model
+        self.board.show_columns(columns)
+        self.board_note.configure(text=note)
+
+        top_speed = max((s["overall_median_tokens_per_sec"] or 0 for _, s in shown), default=0)
+        # Speeds only compare fairly between the same prompts, so "fastest" is per prompt set.
+        groups = {}
+        for _, s in shown:
+            if s["overall_median_tokens_per_sec"]:
+                key = None if only else (s["model"], prompt_ids(s))
+                groups.setdefault(key, []).append(s["overall_median_tokens_per_sec"])
+        self.board_runs = {}
+        rows = []
+        for path, s in shown:
+            speed, earlier = s["overall_median_tokens_per_sec"], self._earlier_run(path, s)
+            change = (speed / earlier[1]["overall_median_tokens_per_sec"] - 1) * 100 \
+                if speed and earlier else None
+            peers = groups.get(None if only else (s["model"], prompt_ids(s)), [])
+            best = speed and speed == max(peers) and (only or len(peers) > 1)
+            smart, server = s["smartness_accuracy"], self.reports[path]["server_settings"]
+            row_id = f"{path}|{s['model']}"
+            self.board_runs[row_id] = (path, s)
+            rows.append({
+                "id": row_id,
+                "tags": ("error",) if s["error"] else ("best",) if best else (),
+                "cells": {
+                    "model": s["model"], "when": f"{sweep_time(path):%Y-%m-%d %H:%M}",
+                    "settings": tuning.describe(s["tuning"]),
+                    "server": tuning.describe_server(server),
+                    "speed": "failed" if s["error"] else fmt_speed(speed),
+                    "bar": "━" * max(1, round(speed / top_speed * 11)) if speed else "",
+                    "change": fmt_change(change),
+                    "smart": f"{smart:.0f}%" if isinstance(smart, (int, float)) else "—",
+                    "sanity": f"{s['sanity_pass_count']}/{s['total_runs']}"
+                    if s["total_runs"] else "—",
+                    "size": fmt_size_gb(s["size_bytes"]), "warmup": fmt_seconds(s["warmup_ms"]),
+                    "released": s["release_date"] or "—", "country": s["country"] or "—"},
+                "sort": {"when": sweep_time(path).timestamp(), "speed": speed, "bar": speed, "change": change,
+                         "smart": smart, "sanity": s["sanity_pass_rate"],
+                         "size": s["size_bytes"], "warmup": s["warmup_ms"], "released":
+                         s["release_date"].lstrip("~") if s["release_date"] else None}})
+        self.board.set_rows(rows)
+
+    def _show_result(self):
+        path, s = self.board_runs.get(self.board.selected()) or (None, None)
+        self.report = self.reports.get(path)
+        state = "normal" if s else "disabled"
+        self.html_btn.configure(state=state)
+        self.folder_btn.configure(state=state)
+        if not s:
+            ui.set_text(self.detail, [("Run a sweep to see results here.", "muted")])
+            return
+        name, ctx = s["model"], s["context_length"]
+        speed, earlier = s["overall_median_tokens_per_sec"], self._earlier_run(path, s)
+        facts = [s["developer"], s["country"], s["parameter_size"], s["quantization"],
+                 f"{ctx:,} token context" if isinstance(ctx, int) else None]
+        parts = [(f"{name}   {sweep_time(path):%Y-%m-%d %H:%M}\n", "head"), (" · ".join(f for f in facts if f) + "\n\n", "muted")]
+        if s["error"]:
+            parts.append((s["error"].strip() + "\n\n", "error"))
+        if s["prompts"]:
+            parts.append((f"{'Prompt':<24}{'Tok/s':>8}{'First token':>14}{'Total time':>13}"
+                          f"{'Sanity':>9}\n", ("mono", "muted")))
+        for p in s["prompts"]:
+            parts.append((f"{p['label']:<24}{fmt_speed(p['median_eval_tokens_per_sec']):>8}"
+                          f"{fmt_seconds(p['median_ttft_ms']) + ' s':>14}"
+                          f"{fmt_seconds(p['median_latency_ms']) + ' s':>13}"
+                          f"{str(p['sanity_pass_count']) + '/' + str(p['runs_completed']):>9}\n",
+                          "mono"))
+            if p.get("error"):
+                parts.append((f"  {p['error']}\n", "error"))
+        used = tuning.describe(s["tuning"])
+        server = tuning.describe_server(self.report["server_settings"])
+        parts += [("\nSettings used: ", "muted"), (used + "\n", None),
+                  ("Server settings: ", "muted"), (server + "\n", None)]
+        if speed and earlier:
+            old_report, old = earlier
+            before = old["overall_median_tokens_per_sec"]
+            parts += [(f"Run before ({sweep_time(old_report['dir']):%Y-%m-%d %H:%M}): ", "muted"),
+                      (f"{fmt_speed(before)} → {fmt_speed(speed)} tok/s "
+                       f"({fmt_change((speed / before - 1) * 100)})", None)]
+            changes = [f"{label}{was} → {now}" for label, was, now in (
+                ("", tuning.describe(old["tuning"]), used),
+                ("server ", tuning.describe_server(old_report["server_settings"]), server))
+                if was != now and "not recorded" not in (was, now)]
+            parts.append((f", settings changed: {'; '.join(changes)}\n" if changes
+                          else ", same model settings\n", None))
+        if s["recommended"]:
+            parts += [("Recommended then: ", "muted"),
+                      (tuning.describe(s["recommended"]["options"]) + "\n", None),
+                      (s["recommended"]["reason"], "muted")]
+        ui.set_text(self.detail, parts)
+
+    def open_report(self):
+        if not self.report:
+            return
+        try:
+            open_path(current_html(self.report["dir"]))
+        except UNREADABLE as e:
+            self.notify(f"Could not open the report. {e}", "error")
+
+    def open_folder(self):
+        if self.report:
+            try:
+                open_path(self.report["dir"])
+            except OSError as e:
+                self.notify(f"Could not open the folder. {e}", "error")
+
+    # ---------------- Tuning page ----------------
+
+    def _build_tuning(self, page):
+        px = self.px
+        tabs = ttk.Frame(page)
+        tabs.pack(fill="x", pady=(0, px(8)))
+        self.tuning_nav, self.tuning_views = {}, {}
+        holder = ttk.Frame(page)
+        holder.pack(fill="both", expand=True)
+        holder.rowconfigure(0, weight=1)
+        holder.columnconfigure(0, weight=1)
+        for key, label, build in (("models", "Per model", self._build_model_tuning),
+                                  ("server", "Server settings", self._build_server),
+                                  ("help", "How to set these", self._build_help)):
+            btn = ttk.Button(tabs, text=label, command=lambda k=key: self.show_tuning(k))
+            btn.pack(side="left", padx=(0, px(4)))
+            view = ttk.Frame(holder)
+            view.grid(row=0, column=0, sticky="nsew")
+            build(view)
+            self.tuning_nav[key], self.tuning_views[key] = btn, view
+        ttk.Label(tabs, text=self.hardware.describe(), style="BgMuted.TLabel",
+                  font=self.fonts["small"]).pack(side="right")
+        self.show_tuning("models")
+
+    def show_tuning(self, key: str):
+        self.tuning_views[key].tkraise()
+        for name, btn in self.tuning_nav.items():
+            btn.configure(style="NavOn.TButton" if name == key else "Nav.TButton")
+
+    def _build_model_tuning(self, view):
+        px = self.px
+        edit = ui.card(view, px=px)
+        edit.outer.pack(side="bottom", fill="x", pady=(px(10), 0))
+        self.edit_title = ttk.Label(edit, text="", style="Head.TLabel")
+        self.edit_title.grid(row=0, column=0, columnspan=3, sticky="w")
+        self.edit_reason = ttk.Label(edit, text="", style="Muted.TLabel", wraplength=px(1000))
+        self.edit_reason.grid(row=1, column=0, columnspan=3, sticky="w", pady=(px(2), px(8)))
         self.tuning_vars = {}
-        for row, (key, label, _lo, _hi, effect) in enumerate(tuning.OPTIONS):
-            var = tk.StringVar()
-            self.tuning_vars[key] = var
-            ttk.Label(edit, text=label).grid(row=row, column=0, sticky="nw", padx=8, pady=4)
-            ttk.Entry(edit, textvariable=var, width=10).grid(row=row, column=1, sticky="nw", pady=4)
-            ttk.Label(edit, text=effect, wraplength=self._px(660), foreground="#555").grid(
-                row=row, column=2, sticky="w", padx=12, pady=4)
-        self.tuning_reason = ttk.Label(edit, text="", wraplength=self._px(880))
-        self.tuning_reason.grid(row=3, column=0, columnspan=3, sticky="w", padx=8, pady=(4, 6))
+        for row, (key, label, _lo, _hi, effect) in enumerate(tuning.OPTIONS, start=2):
+            var = self.tuning_vars[key] = tk.StringVar()
+            ttk.Label(edit, text=label, style="Card.TLabel").grid(row=row, column=0, sticky="w")
+            field = ttk.Entry(edit, textvariable=var, width=10)
+            field.grid(row=row, column=1, padx=px(12), pady=px(4))
+            field.bind("<Return>", lambda _e: self.apply_tuning())
+            ttk.Label(edit, text=effect, style="Muted.TLabel", font=self.fonts["small"],
+                      wraplength=px(760)).grid(row=row, column=2, sticky="w")
+        self._button_row(edit, [
+            ("Apply", self.apply_tuning, "Accent.TButton"),
+            ("Use recommended", self.use_recommended),
+            ("Reset to default", self.reset_tuning),
+            ("Save as Ollama model…", self.save_tuned_model),
+        ]).grid(row=9, column=0, columnspan=3, sticky="w", pady=(px(10), 0))
 
-        btns = ttk.Frame(tab)
-        btns.pack(fill="x", **pad)
-        for text, command in (("Apply", self.apply_tuning),
-                              ("Use recommended", self.use_recommended),
-                              ("Use recommended for all", self.use_recommended_all),
-                              ("Reset to default", self.reset_tuning),
-                              ("Save as Ollama model…", self.save_tuned_model)):
-            ttk.Button(btns, text=text, command=command).pack(side="left", padx=(0, 6))
+        table = ui.card(view, px=px)
+        table.outer.pack(fill="both", expand=True)
+        top = ttk.Frame(table, style="Plain.TFrame")
+        top.pack(fill="x", pady=(0, px(6)))
+        ttk.Label(top, text="Settings per model", style="Head.TLabel").pack(side="left")
+        ttk.Button(top, text="Use recommended for all",
+                   command=self.use_recommended_all).pack(side="right")
+        self.tuning_table = ui.Table(table, [
+            ("name", "Model", 230, "w", True), ("mine", "Your settings", 230, "w", True),
+            ("rec", "Recommended", 230, "w", True), ("match", "", 170, "w", False)],
+            px, height=5, on_select=self._show_tuning)
+        self.tuning_table.pack(fill="both", expand=True)
 
-        how = ttk.LabelFrame(tab, text="How to set these")
-        how.pack(fill="both", expand=True, **pad)
-        text = tk.Text(how, height=8, wrap="word", font=("Consolas", 10), bg="#ffffff",
-                       fg="#1a1a1a", borderwidth=0, highlightthickness=0)
-        text.insert("end", tuning.HOW_TO)
-        text.configure(state="disabled")
-        sb = ttk.Scrollbar(how, command=text.yview)
-        text.configure(yscrollcommand=sb.set)
-        text.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
+    def _build_server(self, view):
+        px = self.px
+        detail = ui.card(view, px=px)
+        detail.outer.pack(side="bottom", fill="x", pady=(px(10), 0))
+        self.server_title = ttk.Label(detail, text="", style="Head.TLabel")
+        self.server_title.pack(anchor="w")
+        self.server_effect = ttk.Label(detail, style="Muted.TLabel", wraplength=px(1000))
+        self.server_effect.pack(anchor="w", pady=(px(2), px(8)))
+        self.server_cmd = ui.text_box(detail, self, height=4, mono=True)
+        self.server_cmd.outer.pack(fill="x")
+        self.server_buttons = self._button_row(detail, [
+            ("Copy command", lambda: self._copy_setting(0), "Accent.TButton"),
+            ("Copy undo command", lambda: self._copy_setting(1))])
+        self.server_buttons.pack(anchor="w", pady=(px(8), 0))
+        self.server_note = ttk.Label(detail, style="Muted.TLabel", font=self.fonts["small"],
+                                     wraplength=px(1000))
+        self.server_note.pack(anchor="w", pady=(px(8), 0))
+        table = ui.card(view, "Ollama server settings (apply to every model)", px)
+        table.outer.pack(fill="both", expand=True)
+        self.server_table = ui.Table(table, [
+            ("name", "Setting", 270, "w", False), ("value", "Current value", 170, "w", False),
+            ("effect", "What it does", 480, "w", True)], px, height=5,
+            on_select=self._show_setting)
+        self.server_table.pack(fill="both", expand=True)
 
-    def _current_host(self) -> str:
-        return self.host_var.get().strip().rstrip("/") or "http://localhost:11434"
+    def _build_help(self, view):
+        box = ui.card(view, px=self.px)
+        box.outer.pack(fill="both", expand=True)
+        text = ui.text_box(box, self, mono=True)
+        text.outer.pack(fill="both", expand=True)
+        ui.set_text(text, [(line + "\n", "head" if line.isupper() or line.startswith("EVERY ")
+                            else None) for line in tuning.HOW_TO.splitlines()])
+
+    def load_server_settings(self):
+        self.settings_items = {i["name"]: i for i in collect_ollama_settings()}
+        self.server_note.configure(text=f"Paste the command into a terminal. {command_note()} "
+                                        "The value is an example; edit it if you want another.")
+        self.server_table.set_rows(
+            {"id": name, "sort": {}, "tags": () if i["value"] else ("muted",),
+             "cells": {"name": name, "value": i["value"] or "default", "effect": i["effect"]}}
+            for name, i in self.settings_items.items())
+
+    def _show_setting(self):
+        item = self.settings_items.get(self.server_table.selected())
+        if not item:
+            return
+        self.server_title.configure(text=item["name"])
+        self.server_effect.configure(text=item["effect"])
+        commands = item["commands"]
+        ui.set_text(self.server_cmd, [(commands[0], None) if commands
+                                      else ("Set this in Ollama's own configuration.", "muted")])
+        for btn in self.server_buttons.winfo_children():
+            btn.configure(state="normal" if commands else "disabled")
+
+    def _copy_setting(self, which: int):
+        item = self.settings_items.get(self.server_table.selected())
+        if item and item["commands"]:
+            self.clipboard_clear()
+            self.clipboard_append(item["commands"][which])
+            self.notify("Copied. Paste it into a terminal while this app is open.", "ok")
 
     def _refresh_tuning(self):
-        """Recompute recommendations and redraw the table, keeping the selection."""
-        selected = self._selected_tuning_model()
-        local = tuning.is_local(self._current_host())
+        """Work out recommendations again and redraw everything that shows them."""
+        local = tuning.is_local(self.host)
         oom = tuning.find_oom(self.out_dir) if local else {}
         self.recommended = {
             m.name: tuning.recommend(m.name, m.size_bytes, m.context_length, self.hardware, oom)
             if local else ({}, "No recommendation: Ollama is running on another computer.")
             for m in self.models}
-        self.tuning_table.delete(*self.tuning_table.get_children())
+        rows = []
         for m in self.models:
-            self.tuning_table.insert("", "end", iid=m.name, values=(
-                m.name, tuning.describe(self.tuning.get(m.name)),
-                tuning.describe(self.recommended[m.name][0])))
-        names = [m.name for m in self.models]
-        if names:
-            self.tuning_table.selection_set(selected if selected in names else names[0])
-        self._show_tuning()
-
-    def _selected_tuning_model(self):
-        selection = self.tuning_table.selection()
-        return selection[0] if selection else None
+            mine, rec = self.tuning.get(m.name) or {}, self.recommended[m.name][0]
+            rows.append({"id": m.name, "sort": {}, "cells": {
+                "name": m.name, "mine": tuning.describe(mine), "rec": tuning.describe(rec),
+                "match": "✓ as recommended" if rec and mine == rec else ""}})
+        self.tuning_table.set_rows(rows)
+        self._draw_models()
 
     def _show_tuning(self):
-        name = self._selected_tuning_model()
+        name = self.tuning_table.selected()
         for key, var in self.tuning_vars.items():
             var.set(self.tuning.get(name, {}).get(key, ""))
         options, reason = self.recommended.get(name, ({}, ""))
-        self.tuning_reason.configure(
-            text=f"Recommended for {name}: {tuning.describe(options)}. {reason}" if name else "")
+        self.edit_title.configure(text=name or "No models found")
+        self.edit_reason.configure(
+            text=f"Recommended: {tuning.describe(options)}. {reason}" if name else "")
 
-    def _store_tuning(self, changes: dict):
+    def _store_tuning(self, changes: dict, message: str):
         updated = {**self.tuning, **changes}
         try:
             tuning.save_tuning(self.tuning_path, updated)
         except OSError as e:
-            messagebox.showerror("Could not save settings", str(e))
+            self.notify(f"Could not save settings. {e}", "error")
             return
         self.tuning = updated
         self._refresh_tuning()
-        self.status_label.configure(text="Tuning settings saved", foreground="#2e7d32")
+        self.notify(message, "ok")
 
     def _read_tuning_fields(self):
         try:
             return tuning.clean({k: v.get() for k, v in self.tuning_vars.items()})
         except ValueError as e:
-            messagebox.showwarning("Check the settings", str(e))
+            self.notify(str(e), "error")
             return None
 
     def apply_tuning(self):
-        name, options = self._selected_tuning_model(), self._read_tuning_fields()
+        name, options = self.tuning_table.selected(), self._read_tuning_fields()
         if name and options is not None:
-            self._store_tuning({name: options})
+            self._store_tuning({name: options}, f"Saved settings for {name}.")
 
     def use_recommended(self):
-        name = self._selected_tuning_model()
+        name = self.tuning_table.selected()
         if name:
-            self._store_tuning({name: self.recommended[name][0]})
+            self._store_tuning({name: self.recommended[name][0]},
+                               f"{name} now uses the recommended settings.")
 
     def use_recommended_all(self):
-        self._store_tuning({name: options for name, (options, _) in self.recommended.items()})
+        if self.recommended:
+            self._store_tuning({n: options for n, (options, _) in self.recommended.items()},
+                               "All models now use their recommended settings.")
 
     def reset_tuning(self):
-        name = self._selected_tuning_model()
+        name = self.tuning_table.selected()
         if name:
-            self._store_tuning({name: {}})
+            self._store_tuning({name: {}}, f"{name} is back to Ollama's defaults.")
 
     def save_tuned_model(self):
-        source, options = self._selected_tuning_model(), self._read_tuning_fields()
+        source, options = self.tuning_table.selected(), self._read_tuning_fields()
         if not source or options is None:
             return
         if not options:
-            messagebox.showwarning("Nothing to save", "Enter at least one setting first.")
+            self.notify("Enter at least one setting first.", "warn")
             return
-        new_name = simpledialog.askstring(
+        name = simpledialog.askstring(
             "Save as Ollama model", f"Creates a copy of {source} with {tuning.describe(options)}.\n"
             "The original is not changed. Name for the copy:",
             initialvalue=f"{source}-tuned", parent=self)
-        new_name = (new_name or "").strip()
-        if not new_name:
+        name = (name or "").strip()
+        if not name:
             return
-        host = self._current_host()
+        host = self.host
+        self.notify(f"Creating {name}…")
 
         def work():
             try:
-                full = new_name if ":" in new_name.rsplit("/", 1)[-1] else f"{new_name}:latest"
+                full = name if ":" in name.rsplit("/", 1)[-1] else f"{name}:latest"
                 if full.lower() in {m.name.lower() for m in list_models(host)}:
-                    raise OllamaError(f"A model called {full} already exists. Choose another name.")
-                tuning.create_tuned_model(host, source, new_name, options)
-                self._queue.put(("model_saved", (new_name, None)))
+                    raise OllamaError(f"A model called {full} already exists.")
+                tuning.create_tuned_model(host, source, name, options)
+                self.events.put(("model_saved", name))
             except Exception as e:
-                self._queue.put(("model_saved", (new_name, str(e))))
+                self.events.put(("notice", (f"Could not save the model. {e}", "error")))
         threading.Thread(target=work, daemon=True).start()
 
-    # ---------- report tab ----------
+    # ================ Ollama connection ================
 
-    def _build_report_tab(self):
-        tab = self.report_tab
-        pad = {"padx": 10, "pady": 4}
-
-        hdr = ttk.Frame(tab)
-        hdr.pack(fill="x", **pad)
-        ttk.Label(hdr, text="Report", font=("Segoe UI", 12, "bold")).pack(side="left")
-        self.report_picker = ttk.Combobox(hdr, state="readonly", width=44)
-        self.report_picker.pack(side="left", padx=(10, 0))
-        self.report_picker.bind("<<ComboboxSelected>>", lambda _e: self._open_picked_report())
-        self.report_hint = ttk.Label(hdr, text="No report yet — run a sweep first.",
-                                     foreground="#888")
-        self.report_hint.pack(side="left", padx=10)
-        self.report_open_btn = ttk.Button(hdr, text="Open HTML in browser",
-                                          command=self.open_report, state="disabled")
-        self.report_open_btn.pack(side="right", padx=(6, 0))
-        ttk.Button(hdr, text="Refresh", command=self.refresh_reports).pack(side="right")
-
-        # Empty-state label
-        self.report_empty = ttk.Label(tab, text="No report yet — run a sweep from the ▶  Run sweep tab.",
-                                      foreground="#888")
-        self.report_empty.pack(pady=40)
-
-        lb_frame = ttk.LabelFrame(tab, text="Leaderboard  (sorted by overall median tok/s)")
-        lb_cols = ["Model", "Released", "Country", "Family", "Params", "Quant", "Size (GB)", "Ctx", "Tok/s", "Warmup (s)", "Sanity", "Settings", "Error"]
-        lb_widths = [190, 90, 90, 90, 70, 80, 80, 90, 60, 90, 70, 190, 160]
-        self.leaderboard = ttk.Treeview(lb_frame, columns=lb_cols, show="headings", height=7)
-        for col, w in zip(lb_cols, lb_widths):
-            self.leaderboard.heading(col, text=col, anchor="w")
-            self.leaderboard.column(col, width=self._px(w), anchor="w", stretch=False)
-        lb_sb = ttk.Scrollbar(lb_frame, command=self.leaderboard.yview)
-        lb_xsb = ttk.Scrollbar(lb_frame, orient="horizontal", command=self.leaderboard.xview)
-        self.leaderboard.configure(yscrollcommand=lb_sb.set, xscrollcommand=lb_xsb.set)
-        lb_xsb.pack(side="bottom", fill="x")
-        lb_sb.pack(side="right", fill="y")
-        self.leaderboard.pack(side="left", fill="both", expand=True)
-        lb_frame.pack(fill="both", expand=True, **pad)
-
-        det_frame = ttk.LabelFrame(tab, text="Per-model detail")
-        det_frame.pack(fill="both", expand=True, **pad)
-        self.detail_text = tk.Text(det_frame, height=8, wrap="word", state="disabled",
-                                   font=("Consolas", 10), bg="#ffffff", fg="#1a1a1a",
-                                   borderwidth=0, highlightthickness=0)
-        det_sb = ttk.Scrollbar(det_frame, command=self.detail_text.yview)
-        self.detail_text.configure(yscrollcommand=det_sb.set)
-        self.detail_text.pack(side="left", fill="both", expand=True)
-        det_sb.pack(side="right", fill="y")
-
-        st_frame = ttk.LabelFrame(tab, text="Ollama server settings (apply to every model)")
-        st_frame.pack(fill="both", expand=True, **pad)
-        self.settings_text = tk.Text(st_frame, height=6, wrap="word", state="disabled",
-                                     font=("Consolas", 9), bg="#ffffff", fg="#1a1a1a",
-                                     borderwidth=0, highlightthickness=0)
-        st_sb = ttk.Scrollbar(st_frame, command=self.settings_text.yview)
-        self.settings_text.configure(yscrollcommand=st_sb.set)
-        self.settings_text.pack(side="left", fill="both", expand=True)
-        st_sb.pack(side="right", fill="y")
-
-        self.report_body_frames = (lb_frame, det_frame, st_frame)
-        self._set_report_empty(True)
-
-    # ---------- report rendering ----------
-
-    def _set_report_empty(self, empty: bool):
-        if empty:
-            self.report_empty.pack(pady=40)
-            for f in self.report_body_frames:
-                f.pack_forget()
-        else:
-            self.report_empty.pack_forget()
-            for f in self.report_body_frames:
-                # re-pack preserving order
-                f.pack(fill="both", expand=True, padx=10, pady=4)
-
-    def refresh_reports(self, select: str | None = None):
-        """Reload the list of saved sweeps; show `select`, else the current one, else the newest."""
-        reports = list_reports(self.out_dir)
-        self.report_paths = dict(reports)
-        labels = [label for label, _ in reports]
-        self.report_picker.configure(values=labels)
-        if not labels:
-            self.report_picker.set("")
-            self.last_report = None
-            self.report_open_btn.configure(state="disabled")
-            self.open_btn.configure(state="disabled")
-            self.render_report()
+    def refresh_models(self, message: str | None = None):
+        if self.running:
+            self.notify("The model list can be refreshed when the sweep finishes.", "warn")
             return
-        wanted = select or (self.last_report or {}).get("dir")
-        self.report_picker.set(next((lb for lb, path in reports if path == wanted), labels[0]))
-        self._open_picked_report()
+        host = self.host_var.get().strip().rstrip("/") or DEFAULT_HOST
+        if "://" not in host:
+            host = f"http://{host}"
+        self.host_var.set(host)
+        self.refresh_id += 1
+        ticket = self.refresh_id
+        self.dot.configure(foreground=ui.WARN)
+        self.notify(f"Connecting to {host}…")
 
-    def _open_picked_report(self):
-        path = self.report_paths.get(self.report_picker.get())
-        if not path:
+        def work():
+            try:
+                self.events.put(("models", (ticket, host, list_models(host, timeout=10), message)))
+            except Exception as e:
+                self.events.put(("models_failed", (ticket, host, str(e))))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_models(self, payload):
+        ticket, host, models, message = payload
+        if ticket != self.refresh_id or self.running:
             return
-        try:
-            self.last_report = load_report(path)
-        except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
-            messagebox.showerror("Could not open results", f"{path}\n\n{e}")
-            return
-        self.open_btn.configure(state="normal")
-        self.render_report()
-
-    def render_report(self):
-        """Main thread: populate the native report tab from self.last_report."""
-        if not self.last_report:
-            self._set_report_empty(True)
-            self.report_hint.configure(text="No report yet — run a sweep first.")
-            return
-
-        self._set_report_empty(False)
-        self.report_hint.configure(
-            text=f"Folder: results/{os.path.basename(self.last_report['dir'])}")
-        self.report_open_btn.configure(state="normal")
-
-        # leaderboard
-        for item in self.leaderboard.get_children():
-            self.leaderboard.delete(item)
-        summaries = self.last_report["summaries"]
-        for s in summaries:
-            err = (s.get("error") or "")[:60]
-            tok = s["overall_median_tokens_per_sec"]
-            self.leaderboard.insert("", "end", values=(
-                s["model"], s["release_date"] or "—", s["country"] or "—", s["family"] or "?", s["parameter_size"] or "?", s["quantization"] or "?",
-                fmt_size_gb(s["size_bytes"]),
-                f"{s['context_length']:,}" if isinstance(s["context_length"], int) else (s["context_length"] or "not reported"),
-                f"{tok:.1f}" if isinstance(tok, (int, float)) else "—",
-                fmt_seconds(s["warmup_ms"]),
-                f"{s['sanity_pass_count']}/{s['total_runs']}",
-                tuning.describe(s["tuning"]), err if err else "—"))
-
-        # per-model detail
-        self.detail_text.configure(state="normal")
-        self.detail_text.delete("1.0", "end")
-        lines = []
-        for s in summaries:
-            lines.append(f"── {s['model']} ──")
-            lines.append(f"   released={s['release_date'] or '—'}  by={s['developer'] or '—'} ({s['country'] or '—'})  family={s['family'] or '?'}  params={s['parameter_size'] or '?'}  "
-                         f"quant={s['quantization'] or '?'}  size={fmt_size_gb(s['size_bytes'])} GB  ctx={s['context_length'] or 'not reported'}")
-            if s.get("error"):
-                lines.append(f"   ERROR: {s['error']}")
-            elif not s.get("prompts"):
-                lines.append("   (no prompt results)")
-            else:
-                for p in s["prompts"]:
-                    md_tok = p["median_eval_tokens_per_sec"]
-                    md_ttft = p["median_ttft_ms"]
-                    md_lat = p["median_latency_ms"]
-                    lines.append(
-                        f"   {p['label']:<22} runs={p['runs_completed']}  "
-                        f"tok/s={md_tok if md_tok is not None else '—'}  "
-                        f"ttft={fmt_seconds(md_ttft)} s  "
-                        f"latency={fmt_seconds(md_lat)} s  "
-                        f"sanity={p['sanity_pass_count']}/{p['runs_completed']}"
-                    )
-                    if p.get("error"):
-                        lines.append(f"      error: {p['error']}")
-            lines.append(f"   settings used: {tuning.describe(s['tuning'])}")
-            if s["recommended"]:
-                lines.append(f"   recommended:   {tuning.describe(s['recommended']['options'])}")
-                lines.append(f"      {s['recommended']['reason']}")
-            if s.get("warmup_ms") is not None:
-                lines.append(f"   warmup: {fmt_seconds(s['warmup_ms'])} s")
-            lines.append("")
-        self.detail_text.insert("end", "\n".join(lines))
-        self.detail_text.configure(state="disabled")
-
-        # settings
-        self.settings_text.configure(state="normal")
-        self.settings_text.delete("1.0", "end")
-        out = [settings_help(), ""]
-        for item in collect_ollama_settings():
-            val = item["value"] if item["value"] else "not set — using server default"
-            out.append(f"{item['name']:<34} {val}")
-            out.append(f"    {item['effect']}")
-            if item["set_via"]:
-                out.append(f"    example: {item['set_via']}")
-            out.append("")
-        self.settings_text.insert("end", "\n".join(out))
-        self.settings_text.configure(state="disabled")
-
-    # ---------- model list ----------
-
-    def refresh_models(self):
-        host = self.host_var.get().strip().rstrip("/") or "http://localhost:11434"
-        try:
-            self.models = list_models(host)
-        except OllamaError as e:
-            self.status_label.configure(text=f"Error: {e}", foreground="#c62828")
-            messagebox.showerror("Ollama unreachable",
-                                 f"Could not reach Ollama at {host}\n\n{e}")
-            return
-        except Exception as e:
-            self.status_label.configure(text=f"Error: {e}", foreground="#c62828")
-            messagebox.showerror("Unexpected error", str(e))
-            return
-
-        self.status_label.configure(
-            text=f"Found {len(self.models)} model(s) at {host}", foreground="#555")
-        old = {name: self.model_var[name].get() for name in self.model_var}
-        for w in self.model_list_frame.winfo_children():
-            w.destroy()
-        self.model_var = {}
-        for i, m in enumerate(self.models):
-            var = tk.BooleanVar(value=old.get(m.name, True))
-            self.model_var[m.name] = var
-            label = f"{m.name}   —  {m.family or '?'}, {m.parameter_size or '?'}, {m.quantization or '?'}"
-            ttk.Checkbutton(self.model_list_frame, text=label, variable=var).grid(
-                row=i, column=0, sticky="w", padx=8, pady=2)
-        self.model_list_frame.columnconfigure(0, weight=1)
+        self.host, self.models = host, models
+        self.live = {}
+        self.dot.configure(foreground=ui.OK)
         self._refresh_tuning()
+        if models:
+            self.notify(message or f"Connected. {len(models)} models installed.",
+                        "ok" if message else "info")
+        else:
+            self.notify("Connected, but no models are installed. Try: ollama pull lfm2.5:8b", "warn")
 
-    def select_all(self):
-        for v in self.model_var.values():
-            v.set(True)
+    def _on_models_failed(self, payload):
+        ticket, host, error = payload
+        if ticket == self.refresh_id:
+            self.dot.configure(foreground=ui.ERR)
+            self.notify(f"Can't reach Ollama at {host}. Is it running? ({error})", "error")
 
-    def select_none(self):
-        for v in self.model_var.values():
-            v.set(False)
-
-    # ---------- run ----------
-
-    def log_write(self, text: str):
-        # Safe to call from the worker thread: just enqueues a message.
-        self._queue.put(("log", text))
-
-    def _poll_queue(self):
-        # Main-thread consumer — scheduled recurring via after().
-        try:
-            while True:
-                kind, payload = self._queue.get_nowait()
-                if kind == "log":
-                    self.log.configure(state="normal")
-                    self.log.insert("end", payload + "\n")
-                    self.log.see("end")
-                    self.log.configure(state="disabled")
-                elif kind == "model_saved":
-                    name, error = payload
-                    if error:
-                        messagebox.showerror("Could not save the model", error)
-                    else:
-                        self.refresh_models()
-                        messagebox.showinfo("Model saved", f"Created {name}.\n\n"
-                                            f"Use it with:  ollama run {name}\n"
-                                            f"Remove it with:  ollama rm {name}")
-                elif kind == "done":
-                    self._refresh_tuning()
-                    self.running = False
-                    self.run_btn.configure(state="normal", text="▶  Run sweep")
-                    if payload in ("ok", "errors"):
-                        self.refresh_reports(select=self.finished_dir)
-                        self.status_label.configure(
-                            text="Sweep complete — view report" if payload == "ok"
-                            else "Sweep finished with errors — see log",
-                            foreground="#2e7d32" if payload == "ok" else "#b26a00")
-                        self.notebook.select(self.report_tab)
-                    else:
-                        self.status_label.configure(text="Sweep failed — see log", foreground="#c62828")
-        except queue.Empty:
-            pass
-        self.after(100, self._poll_queue)
+    # ================ running a sweep ================
 
     def start_run(self):
         if self.running:
             return
-        # Snapshot everything on the main thread — tkinter vars are not
-        # thread-safe, so the worker only sees plain values.
-        selected = [m for m in self.models if self.model_var.get(m.name) and self.model_var[m.name].get()]
-        if not selected:
-            messagebox.showwarning("Nothing selected", "Check at least one model to run.")
+        # Snapshot everything here: tkinter variables are not thread-safe.
+        chosen = self._selected_models()
+        prompts = [p["id"] for p in PROMPTS if self.prompt_var[p["id"]].get()]
+        if not chosen or not prompts:
+            self.notify("Pick at least one model and one prompt.", "warn")
             return
-        prompt_ids = [p["id"] for p in PROMPTS if self.prompt_var[p["id"]].get()]
-        if not prompt_ids:
-            messagebox.showwarning("No prompts", "Check at least one prompt.")
+        try:
+            runs, timeout = int(self.runs_var.get()), float(self.timeout_var.get())
+            if not (1 <= runs <= 100 and 1 <= timeout <= 86400):
+                raise ValueError
+        except ValueError:
+            self.notify("Runs must be 1 or more, and the timeout a number of seconds.", "error")
             return
-
         params = {
-            "host": self.host_var.get().strip().rstrip("/") or "http://localhost:11434",
-            "runs": int(self.runs_var.get()),
-            "timeout": float(self.timeout_var.get()),
-            "verbose": bool(self.verbose_var.get()),
-            "stop_on_error": bool(self.stop_on_error_var.get()),
+            "host": self.host, "runs": runs, "timeout": timeout, "prompts": prompts,
+            "verbose": self.verbose_var.get(), "smartness": self.smartness_var.get(),
+            "stop_on_error": self.stop_on_error_var.get(),
             "tuning": dict(self.tuning) if self.use_tuning_var.get() else {},
-            "smartness": bool(self.smartness_var.get()),
-            "prompt_filter": set(prompt_ids) if len(prompt_ids) < len(PROMPTS) else None,
         }
-
         self.running = True
-        self.run_btn.configure(state="disabled", text="Running…")
-        self.log.configure(state="normal")
-        self.log.delete("1.0", "end")
-        self.log.configure(state="disabled")
+        self.refresh_id += 1  # ignore any model list still on its way
+        self.stop_event.clear()
+        self.steps_per_model = count_steps(prompts, runs, params["smartness"])
+        self.sweep_size = len(chosen)
+        self.current = (0, "")
+        self.steps_done = 0
+        self.started = time.monotonic()
+        self.run_btn.configure(state="disabled")
+        self.refresh_btn.configure(state="disabled")
+        self.stop_btn.configure(state="normal")
+        ui.set_text(self.log, [])
+        self.live = {m.name: "Waiting" for m in chosen}
+        self._draw_models()
+        self.notify("Sweep running. For fair results, avoid heavy work on this computer.")
+        self.show_page("run")
+        threading.Thread(target=self._run_thread, args=(chosen, params), daemon=True).start()
+        self._tick()
 
-        thread = threading.Thread(target=self._run_thread, args=(selected, prompt_ids, params), daemon=True)
-        thread.start()
+    def stop_run(self):
+        if self.running and not self.stop_event.is_set():
+            self.stop_event.set()
+            self.stop_btn.configure(state="disabled")
+            self.notify("Stopping. If a model is still loading, this waits for it.", "warn")
 
-    def _run_thread(self, selected, prompt_ids, params):
-        host = params["host"]
-        runs = params["runs"]
-        timeout = params["timeout"]
-        verbose = params["verbose"]
-        stop_on_error = params["stop_on_error"]
-        smartness = params["smartness"]
-        prompt_filter = params["prompt_filter"]
+    def _tick(self):
+        """Update the progress bar and time estimate once a second."""
+        if not self.running:
+            return
+        index, name = self.current
+        total = self.sweep_size * self.steps_per_model
+        done = min(max(self.steps_done, index * self.steps_per_model), total)
+        elapsed = time.monotonic() - self.started
+        text = f"Model {index + 1} of {self.sweep_size}: {name}   ·   {fmt_duration(elapsed)} elapsed"
+        if self.stop_event.is_set():
+            text = "Stopping…"
+        elif index >= 1 and done < total:  # too rough to show before one model is done
+            text += f"   ·   roughly {fmt_duration(elapsed / done * (total - done))} left"
+        self.progress_label.configure(text=text)
+        self.progress.configure(value=done / total)
+        self.after(1000, self._tick)
 
-        self.log_write(f"Host: {host}")
-        self.log_write(f"Models: {len(selected)}  |  runs per prompt: {runs}  |  timeout: {timeout:.0f}s")
-        self.log_write(f"Prompts: {', '.join(prompt_ids)}")
-        self.log_write("")
+    def _run_thread(self, chosen, params):
+        put, verbose = self.events.put, params["verbose"]
 
-        results = []
-        stop = False
-        for m in selected:
-            if stop:
-                break
-            self.log_write(f"=== {m.name} ===")
+        def log(text=""):
+            put(("log", str(text)))
+
+        log(f"{params['host']}  |  {len(chosen)} models  |  {params['runs']} runs per prompt  |  "
+            f"prompts: {', '.join(params['prompts'])}")
+        results, stopped = [], False
+        for index, m in enumerate(chosen):
             options = params["tuning"].get(m.name) or {}
-            self.log_write(f"  settings: {tuning.describe(options)}")
-            t0 = time.perf_counter()
+            put(("model_start", (index, m.name)))
+            log(f"\n{m.name}  ({tuning.describe(options)})")
             try:
-                res = run_model(host, m, runs=runs, timeout=timeout,
-                                prompt_filter=prompt_filter, verbose=verbose,
-                                smartness=smartness, tuning=options)
+                res = run_model(params["host"], m, runs=params["runs"], timeout=params["timeout"],
+                                prompt_filter=set(params["prompts"]), verbose=verbose,
+                                smartness=params["smartness"], tuning=options, log=log,
+                                on_step=lambda: put(("step", None)),
+                                should_stop=self.stop_event.is_set)
+            except Cancelled:
+                stopped = True
+                put(("model_done", (m.name, "Stopped", "muted")))
+                break
             except Exception as e:
                 res = {"model": m.name, "family": m.family, "parameter_size": m.parameter_size,
                        "quantization": m.quantization, "context_length": m.context_length,
@@ -683,54 +893,111 @@ class LauncherApp(tk.Tk):
                        "capabilities": m.capabilities, "tuning": options, "warmup_ms": None,
                        "prompts": [], "error": f"unexpected: {e}"}
             results.append(res)
-
-            dt = time.perf_counter() - t0
-            status = "OK" if not res.get("error") else f"ERROR: {res['error']}"
-            self.log_write(f"  {status}  ({dt:.1f}s, warmup {fmt_seconds(res.get('warmup_ms'))} s)")
-            if not res.get("error"):
-                sanity = sum(1 for p in res["prompts"] for r in p.get("runs", []) if r.get("sanity_pass"))
-                total = sum(len(p.get("runs", [])) for p in res["prompts"])
-                self.log_write(f"  sanity {sanity}/{total} runs passed")
-            self.log_write("")
-
-            if res.get("error") and stop_on_error:
-                self.log_write("Stopping after first error.")
-                stop = True
-
+            speeds = [r["eval_tokens_per_sec"] for p in res["prompts"] for r in p["runs"]
+                      if r["eval_tokens_per_sec"] is not None]
+            problem = res["error"] or next((p["error"] for p in res["prompts"] if p["error"]), None)
+            if problem:
+                memory = "out of memory" in problem.lower()
+                put(("model_done", (m.name, "Failed: out of memory" if memory
+                                    else "Failed (see log)", "error")))
+                log(f"  ERROR: {problem}")
+                if params["stop_on_error"]:
+                    log("Stopping after the first error.")
+                    break
+            else:
+                speed = sum(speeds) / len(speeds) if speeds else None
+                put(("model_done", (m.name, f"Done, {fmt_speed(speed)} tok/s", "best")))
+        if not results:
+            put(("finished", (None, stopped, None)))
+            return
         try:
             os.makedirs(self.out_dir, exist_ok=True)
-            self.log_write("Writing reports…")
-            report = write_reports(results, self.out_dir, host, runs)
-            self.finished_dir = report["dir"]
-            self.log_write(f"Done. Saved: {report['dir']}")
-            self.log_write(f"  HTML: {report['html']}")
-            any_errors = any(r.get("error") for r in results)
-            self._queue.put(("done", "ok" if not any_errors else "errors"))
+            report = write_reports(results, self.out_dir, params["host"], params["runs"])
+            log(f"\nSaved: {report['dir']}")
+            put(("finished", (report["dir"], stopped, None)))
         except Exception as e:
-            self.log_write(f"Failed to write reports: {e}")
-            self._queue.put(("done", None))
+            log(f"\nCould not write the report: {e}")
+            put(("finished", (None, stopped, str(e))))
 
-    def open_report(self):
-        if not self.last_report:
-            return
-        path = self.last_report["html"]
-        if not os.path.exists(path):
-            messagebox.showerror("Missing file", f"Report not found:\n{path}")
-            return
+    def _on_finished(self, payload):
+        folder, stopped, error = payload
+        self.running = False
+        self.run_btn.configure(state="normal")
+        self.refresh_btn.configure(state="normal")
+        self.stop_btn.configure(state="disabled")
+        for name, status in self.live.items():
+            if status in ("Waiting", "Testing…"):
+                self.live[name] = "Not tested"
+        if folder:
+            self.report_picker.set(ALL_SWEEPS)
+            self.model_picker.set(ALL_MODELS)
+            self.reload_reports()
+            if folder in self.reports:
+                self.board.select(f"{folder}|{self.reports[folder]['summaries'][0]['model']}")
+        self._refresh_tuning()
+        self.progress.configure(value=0 if stopped or error else 1)
+        took = fmt_duration(time.monotonic() - self.started)
+        if error:
+            self.notify(f"The sweep ran, but the report could not be saved. {error}", "error")
+        elif stopped:
+            self.notify("Sweep stopped. Finished models were saved." if folder
+                        else "Sweep stopped before any model finished; nothing was saved.", "warn")
+        else:
+            failed = sum(1 for s in self.reports[folder]["summaries"]
+                         if s["error"] or any(p["error"] for p in s["prompts"]))
+            self.notify(f"Sweep finished in {took}." + (f" {failed} failed." if failed else ""),
+                        "warn" if failed else "ok")
+        if folder and not stopped and self.page == "run":
+            self.show_page("results")
+
+    # ================ events from worker threads ================
+
+    def _poll_events(self):
         try:
-            if sys.platform.startswith("win"):
-                os.startfile(path)  # noqa: S606 — intentional, local report
-            elif sys.platform == "darwin":
-                subprocess.Popen(["open", path])
-            else:
-                subprocess.Popen(["xdg-open", path])
-        except Exception as e:
-            messagebox.showerror("Could not open report", f"{e}\n\nPath: {path}")
+            while True:
+                kind, payload = self.events.get_nowait()
+                getattr(self, f"_on_{kind}")(payload)
+        except queue.Empty:
+            pass
+        self.after(80, self._poll_events)
+
+    def _on_log(self, text):
+        self.log.configure(state="normal")
+        self.log.insert("end", text + "\n")
+        self.log.see("end")
+        self.log.configure(state="disabled")
+
+    def _on_step(self, _payload):
+        self.steps_done += 1
+
+    def _on_model_start(self, payload):
+        self.current = payload
+        self.steps_done = payload[0] * self.steps_per_model
+        self.live[payload[1]] = "Testing…"
+        self.model_table.update_cells(payload[1], tags=("active",), status="Testing…")
+        self.model_table.tree.see(payload[1])
+
+    def _on_model_done(self, payload):
+        name, status, tag = payload
+        self.live[name] = status
+        self.model_table.update_cells(name, tags=(tag,), status=status)
+
+    def _on_model_saved(self, name):
+        self.refresh_models(f"Created {name}. Use it with: ollama run {name}")
+
+    def _on_notice(self, payload):
+        self.notify(*payload)
+
+    def quit_app(self):
+        if self.running and not messagebox.askyesno(
+                "Sweep running", "Quit and lose the results of this sweep?", parent=self):
+            return
+        self.stop_event.set()
+        self.destroy()
 
 
 def main():
-    app = LauncherApp()
-    app.mainloop()
+    LauncherApp().mainloop()
 
 
 if __name__ == "__main__":

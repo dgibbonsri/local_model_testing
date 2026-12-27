@@ -12,6 +12,10 @@ class OllamaError(Exception):
     pass
 
 
+class Cancelled(Exception):
+    """The user stopped the sweep."""
+
+
 @dataclass
 class ModelInfo:
     name: str
@@ -90,8 +94,13 @@ def list_models(host: str = "http://localhost:11434", timeout: float = 30.0) -> 
 
 
 def generate(host: str, model: str, prompt: str, timeout: float = 180.0,
-             options: dict | None = None) -> GenerateResult:
-    """Stream a generation; capture TTFT from the first chunk."""
+             options: dict | None = None, should_stop=None) -> GenerateResult:
+    """Stream a generation; capture TTFT from the first chunk.
+
+    `should_stop` is polled between chunks; closing the stream makes Ollama stop too.
+    """
+    if should_stop and should_stop():
+        raise Cancelled()
     payload = {
         "model": model,
         "prompt": prompt,
@@ -112,6 +121,8 @@ def generate(host: str, model: str, prompt: str, timeout: float = 180.0,
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             for raw in resp:  # NDJSON stream
+                if should_stop and should_stop():
+                    raise Cancelled()
                 raw = raw.strip()
                 if not raw:
                     continue
