@@ -1,0 +1,121 @@
+"""Per-model warmup + measured runs + sanity checks."""
+from __future__ import annotations
+
+import time
+
+from .ollama_client import OllamaError, generate, ModelInfo
+from .prompts import PROMPTS
+
+OPTIONS = {
+    "temperature": 0.2,
+    "num_predict": None,  # per-prompt override below
+}
+
+ERROR_MARKERS = (
+    "i'm sorry",
+    "i cannot",
+    "i can't",
+    "as an ai",
+    "error:",
+    "exception",
+    "traceback",
+)
+
+CODE_HINTS = ("def ", "function", "```", "return", "class ")
+
+
+def _sanity_check(prompt_id: str, text: str) -> tuple[bool, str]:
+    if not text or not text.strip():
+        return False, "empty response"
+    stripped = text.strip()
+    if len(stripped) < 20:
+        return False, f"response too short ({len(stripped)} chars)"
+    lowered = stripped.lower()
+    for marker in ERROR_MARKERS:
+        if marker in lowered:
+            return False, f"contains error marker '{marker}'"
+    if prompt_id == "code" and not any(h in stripped for h in CODE_HINTS):
+        return False, "code response lacks code-like content"
+    return True, "ok"
+
+
+def run_model(host: str, model: ModelInfo, runs: int = 3,
+              timeout: float = 180.0,
+              prompt_filter: set[str] | None = None,
+              verbose: bool = False) -> dict:
+    result = {
+        "model": model.name,
+        "family": model.family,
+        "parameter_size": model.parameter_size,
+        "quantization": model.quantization,
+        "context_length": model.context_length,
+        "runner": model.runner,
+        "size_bytes": model.size_bytes,
+        "capabilities": model.capabilities,
+        "warmup_ms": None,
+        "prompts": [],
+        "error": None,
+    }
+
+    # Warmup: uncounted single short call to force load
+    try:
+        warm = generate(host, model.name, "Hi.", timeout=timeout,
+                        options={"temperature": 0.2, "num_predict": 8})
+        result["warmup_ms"] = warm.load_duration_ms or None
+        if verbose:
+            print(f"  warmup load: {result['warmup_ms']} ms")
+    except OllamaError as e:
+        result["error"] = f"warmup failed: {e}"
+        if verbose:
+            print(f"  warmup error: {e}")
+        return result
+
+    for spec in PROMPTS:
+        if prompt_filter and spec["id"] not in prompt_filter:
+            continue
+        prompt_result = {
+            "prompt_id": spec["id"],
+            "label": spec["label"],
+            "runs": [],
+            "error": None,
+        }
+        options = {
+            "temperature": 0.2,
+            "num_predict": spec["max_tokens"],
+        }
+        for i in range(runs):
+            t0 = time.perf_counter()
+            try:
+                gen = generate(host, model.name,
+                               f"{spec['system']}\n\n{spec['prompt']}",
+                               timeout=timeout, options=options)
+                ok, reason = _sanity_check(spec["id"], gen.text)
+                wall_ms = (time.perf_counter() - t0) * 1000.0
+                run = {
+                    "run": i + 1,
+                    "latency_ms": round(wall_ms, 1),
+                    "ttft_ms": round(gen.ttft_ms, 1) if gen.ttft_ms is not None else None,
+                    "load_ms": gen.load_duration_ms,
+                    "total_ms": gen.total_duration_ms,
+                    "eval_tokens": gen.eval_count,
+                    "eval_tokens_per_sec": gen.eval_tokens_per_sec,
+                    "prompt_eval_tokens": gen.prompt_eval_count,
+                    "prompt_eval_tokens_per_sec": gen.prompt_eval_tokens_per_sec,
+                    "total_tokens_per_sec": gen.total_tokens_per_sec,
+                    "done_reason": gen.done_reason,
+                    "sanity_pass": ok,
+                    "sanity_reason": reason,
+                    "response_preview": gen.text.strip()[:300],
+                }
+                prompt_result["runs"].append(run)
+                if verbose:
+                    print(f"  [{spec['id']}] run {i+1}: {run['eval_tokens_per_sec']} tok/s, "
+                          f"ttft={run['ttft_ms']} ms, sanity={'OK' if ok else 'FAIL: ' + reason}")
+            except OllamaError as e:
+                prompt_result["error"] = str(e)
+                if verbose:
+                    print(f"  [{spec['id']}] run {i+1}: ERROR {e}")
+                break
+        result["prompts"].append(prompt_result)
+
+    return result

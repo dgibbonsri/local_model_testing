@@ -1,0 +1,327 @@
+"""Self-contained HTML report writer (stdlib only, no external assets)."""
+from __future__ import annotations
+
+import html
+import os
+
+LEADER_HEADERS = [
+    ("Model", "Ollama model identifier (name:tag) exactly as reported by the local server."),
+    ("Family", "Underlying model family (e.g. qwen35, gpt-oss, llama) as reported by the server."),
+    ("Params", "Parameter count as reported by the server (e.g. 27.3B)."),
+    ("Quant", "Weight quantization (e.g. IQ3_XXS, MXFP4). Lower precision generally speeds inference on the same hardware."),
+    ("Ctx", "Maximum context window in tokens, as reported by the server."),
+    ("Tok/s", "Overall median generation tokens per second: equal-weighted mean of per-prompt medians."),
+    ("Warmup (ms)", "Wall-clock time for the first uncounted warmup call to load the model into memory."),
+    ("Sanity", "Runs that passed the basic sanity check (non-empty, no error/refusal marker), shown as passed/total."),
+    ("Error", "Warmup or run error message, if any. Models with errors are ranked last."),
+]
+
+DETAIL_HEADERS = [
+    ("Prompt", "The fixed prompt used for this run series (short factual / medium summarization / code generation)."),
+    ("Runs", "Measured runs completed for this prompt (capped by timeout/errors)."),
+    ("Median tok/s", "Median generation tokens per second across the measured runs for this prompt."),
+    ("Median TTFT (ms)", "Median time from request start to the first generated token."),
+    ("Median latency (ms)", "Median total request latency, wall-clock from request start to the final response."),
+    ("Sanity", "Runs that passed the sanity check for this prompt, shown as passed/total."),
+]
+
+SETTINGS = [
+    ("OLLAMA_FLASH_ATTENTION",
+     "Enable flash attention for faster attention computation.",
+     "1"),
+    ("OLLAMA_KV_CACHE_TYPE",
+     "Key/value cache quantization (e.g. q8_0, f16). q8_0 is a common speed/memory win.",
+     "q8_0"),
+    ("OLLAMA_CONTEXT_LENGTH",
+     "Default context window size in tokens applied when a model does not specify one.",
+     "8192"),
+    ("OLLAMA_NUM_PARALLEL",
+     "Maximum number of parallel requests served by the server. Higher can speed up multi-user workloads but increases memory pressure.",
+     "1"),
+    ("OLLAMA_MAX_LOADED_MODELS",
+     "Maximum number of models kept resident in memory at once.",
+     "2"),
+    ("OLLAMA_KEEP_ALIVE",
+     "Duration a loaded model stays in memory after a request (e.g. 5m, or -1 to keep it forever).",
+     "5m"),
+    ("OLLAMA_NUM_THREADS",
+     "CPU threads used for inference (one per physical core is typical; higher can help on multicore but increases memory bandwidth use).",
+     "8"),
+    ("OLLAMA_GPU_LAYERS",
+     "Number of layers offloaded to the GPU. -1 auto-offloads all layers.",
+     "-1"),
+    ("OLLAMA_HOST",
+     "Address of the Ollama server. Set via Ollama config or the server environment, not through this report.",
+     None),
+]
+
+
+def _esc(v) -> str:
+    return html.escape(str(v)) if v is not None and str(v) != "" else "—"
+
+
+def _num(v, fmt="{:.1f}") -> str:
+    return fmt.format(v) if v is not None else "—"
+
+
+def _fmt_ctx(v) -> str:
+    if v is None:
+        return '<span class="muted">not reported</span>'
+    try:
+        return f"{int(v):,}"
+    except (TypeError, ValueError):
+        return _esc(v)
+
+
+def _tip(text: str, tip: str) -> str:
+    return f'<span class="tip" data-tip="{html.escape(tip, quote=True)}">{html.escape(text)}</span>'
+
+
+def _bar(value, max_value) -> str:
+    if value is None or not max_value:
+        return ""
+    pct = max(2.0, min(100.0, (value / max_value) * 100.0))
+    return f'<div class="bar"><div class="bar-fill" style="width:{pct:.1f}%"></div></div>'
+
+
+def collect_ollama_settings() -> list[dict]:
+    """Read performance-impacting Ollama settings from the current environment."""
+    out = []
+    for name, effect, example in SETTINGS:
+        value = os.environ.get(name)
+        set_via = f"setx {name} {example}" if example is not None else None
+        out.append({
+            "name": name,
+            "value": value if value not in (None, "") else None,
+            "effect": effect,
+            "set_via": set_via,
+        })
+    return out
+
+
+def render_html(payload: dict) -> str:
+    ts = payload["timestamp"]
+    host = payload["host"]
+    runs = payload["runs_per_prompt"]
+    models = payload["models"]
+
+    from .metrics import aggregate_model
+    summaries = [aggregate_model(r) for r in models]
+    summaries.sort(key=lambda s: (s["overall_median_tokens_per_sec"] is None,
+                                  -(s["overall_median_tokens_per_sec"] or 0)))
+    max_overall = max((s["overall_median_tokens_per_sec"] for s in summaries
+                       if s["overall_median_tokens_per_sec"] is not None), default=None)
+
+    n_ok = sum(1 for s in summaries if not s["error"] and s["overall_median_tokens_per_sec"] is not None)
+
+    rows = []
+    for s in summaries:
+        err = s["error"]
+        err_cell = f'<span class="err">{_esc(err)}</span>' if err else '<span class="ok">—</span>'
+        row_class = ' class="row-error"' if err else ''
+        sanity = f"{s['sanity_pass_count']}/{s['total_runs']}" if s["total_runs"] else "—"
+        rows.append(f"""
+        <tr{row_class}>
+          <td class="model">{_esc(s['model'])}</td>
+          <td>{_esc(s['family'])}</td>
+          <td>{_esc(s['parameter_size'])}</td>
+          <td>{_esc(s['quantization'])}</td>
+          <td>{_fmt_ctx(s['context_length'])}</td>
+          <td class="num">{_num(s['overall_median_tokens_per_sec'])}
+            {_bar(s['overall_median_tokens_per_sec'], max_overall)}</td>
+          <td class="num">{_num(s['warmup_ms'], '{:.0f}')}</td>
+          <td class="num">{_esc(sanity)}</td>
+          <td class="err-col">{err_cell}</td>
+        </tr>""")
+
+    model_sections = []
+    for s in summaries:
+        err = s["error"]
+        prompt_rows = []
+        for p in s["prompts"]:
+            prompt_rows.append(f"""
+            <tr>
+              <td>{_esc(p['label'])}</td>
+              <td class="num">{p['runs_completed']}</td>
+              <td class="num">{_num(p['median_eval_tokens_per_sec'])}</td>
+              <td class="num">{_num(p['median_ttft_ms'], '{:.0f}')}</td>
+              <td class="num">{_num(p['median_latency_ms'], '{:.0f}')}</td>
+              <td class="num">{p['sanity_pass_count']}/{p['runs_completed']}</td>
+            </tr>""")
+        err_note = f'<p class="error-note">Warmup error: {_esc(err)}</p>' if err else ''
+        prompt_err = ''.join(
+            f'<p class="error-note">Error on <code>{_esc(p["prompt_id"])}</code>: {_esc(p["error"])}</p>'
+            for p in s["prompts"] if p.get("error"))
+        ctx_note = ('<span class="muted">context not reported by server</span>'
+                    if s["context_length"] is None else '')
+        model_sections.append(f"""
+        <section class="model-card" id="model-{_esc(s['model'].replace('/', '_').replace(':', '_'))}">
+          <header>
+            <h3>{_esc(s['model'])}</h3>
+            <span class="badge">{_esc(s['family'])}</span>
+            <span class="badge">{_esc(s['parameter_size'])}</span>
+            <span class="badge">{_esc(s['quantization'])}</span>
+            <span class="badge">{_fmt_ctx(s['context_length'])} ctx</span>
+            {ctx_note}
+          </header>
+          {err_note}{prompt_err}
+          <table class="detail">
+            <thead><tr>{''.join(f'<th>{_tip(t, d)}</th>' for t, d in DETAIL_HEADERS)}</tr></thead>
+            <tbody>{''.join(prompt_rows) if prompt_rows else '<tr><td colspan="6">No runs recorded</td></tr>'}</tbody>
+          </table>
+        </section>""")
+
+    settings_rows = []
+    settings = collect_ollama_settings()
+    for st in settings:
+        set_via_cell = (f'<code>{html.escape(st["set_via"])}</code>' if st["set_via"] else '<span class="muted">managed via Ollama config</span>')
+        if st["value"] is not None:
+            value_cell = f'<code class="val">{_esc(st["value"])}</code>'
+        else:
+            value_cell = '<span class="warn">not set — using server default</span>'
+        settings_rows.append(f"""
+        <tr>
+          <td class="model">{_tip(st['name'], st['effect'])}</td>
+          <td>{value_cell}</td>
+          <td class="effect">{_esc(st['effect'])}</td>
+          <td>{set_via_cell}</td>
+        </tr>""")
+
+    model_count = len(models)
+    fastest = None
+    for s in summaries:
+        if s["overall_median_tokens_per_sec"] is not None:
+            fastest = s["model"]
+            break
+
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Local Model Performance Report — {_esc(ts)}</title>
+<style>
+  :root {{
+    --bg: #0f1216; --card: #171c23; --card2: #1e242d; --line: #2a323d;
+    --text: #e6e9ee; --muted: #9aa5b3; --accent: #4cc2a5; --accent2: #6aa9ff;
+    --warn: #ffb454; --err: #ff6b6b; --ok: #57d98a;
+  }}
+  * {{ box-sizing: border-box; }}
+  body {{ background: var(--bg); color: var(--text); font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; margin: 0; line-height: 1.55; }}
+  .wrap {{ max-width: 1280px; margin: 0 auto; padding: 2rem 1.5rem 4rem; }}
+  header.hero {{ border-bottom: 1px solid var(--line); padding-bottom: 1.5rem; margin-bottom: 1.5rem; }}
+  h1 {{ font-size: 1.9rem; margin: 0 0 .4rem; letter-spacing: -0.02em; }}
+  h1 .sub {{ color: var(--muted); font-weight: 400; font-size: 1.05rem; }}
+  .meta {{ color: var(--muted); font-size: .92rem; }} .meta code {{ color: var(--accent2); }}
+  .stats {{ display: flex; gap: 0.75rem; flex-wrap: wrap; margin: 1rem 0 0; }}
+  .stat {{ background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: .7rem 1rem; min-width: 130px; }}
+  .stat .k {{ color: var(--muted); font-size: .72rem; text-transform: uppercase; letter-spacing: .07em; }}
+  .stat .v {{ font-size: 1.25rem; font-weight: 650; margin-top: .15rem; }}
+
+  table {{ width: 100%; border-collapse: collapse; font-size: .92rem; margin: 0; }}
+  th, td {{ text-align: left; vertical-align: middle; }}
+  table.leader {{ font-size: .9rem; }}
+  table.leader th {{ color: var(--muted); font-size: .72rem; text-transform: uppercase; letter-spacing: .05em; font-weight: 600; padding: .55rem .6rem; border-bottom: 1px solid var(--line); }}
+  table.leader td {{ padding: .6rem; border-bottom: 1px solid var(--line); }}
+  table.detail {{ font-size: .88rem; }}
+  table.detail th {{ color: var(--muted); font-size: .7rem; text-transform: uppercase; letter-spacing: .05em; font-weight: 600; padding: .4rem .5rem; border-bottom: 1px solid var(--line); }}
+  table.detail td {{ padding: .45rem .5rem; border-bottom: 1px solid var(--line); }}
+  table.settings {{ font-size: .9rem; }}
+  table.settings th {{ color: var(--muted); font-size: .72rem; text-transform: uppercase; letter-spacing: .05em; font-weight: 600; padding: .55rem .6rem; border-bottom: 1px solid var(--line); }}
+  table.settings td {{ padding: .55rem .6rem; border-bottom: 1px solid var(--line); }}
+
+  table.leader tr:hover td, table.detail tr:hover td, table.settings tr:hover td {{ background: var(--card2); }}
+  .model {{ font-weight: 600; word-break: break-all; }}
+  .muted {{ color: var(--muted); font-style: italic; }}
+  .warn {{ color: var(--warn); }}
+  .val {{ color: var(--accent2); font-size: .85rem; word-break: break-all; }}
+  .err {{ color: var(--err); font-size: .82rem; word-break: break-all; }}
+  .err-col {{ max-width: 280px; }}
+  .row-error td {{ opacity: .78; }}
+  .row-error:hover td {{ background: rgba(255,107,107,.06); }}
+
+  .tip {{ color: inherit; border-bottom: 1px dotted var(--muted); cursor: help; }}
+  th .tip {{ color: var(--muted); }}
+  .tip {{ position: relative; }}
+  .tip:hover::after {{
+    content: attr(data-tip);
+    position: absolute; left: 0; bottom: calc(100% + 8px);
+    background: #0b0e13; color: #e6e9ee; border: 1px solid var(--line);
+    padding: .55rem .75rem; border-radius: 8px; font-size: .78rem; line-height: 1.45;
+    font-weight: 400; text-transform: none; letter-spacing: normal; text-align: left;
+    width: max-content; max-width: 300px; white-space: normal;
+    z-index: 50; box-shadow: 0 8px 24px rgba(0,0,0,.5); pointer-events: none;
+  }}
+  .tip:hover::before {{
+    content: ""; position: absolute; left: 12px; bottom: calc(100% + 2px);
+    border: 6px solid transparent; border-top-color: #0b0e13; z-index: 50; pointer-events: none;
+  }}
+
+  .bar {{ height: 6px; background: #232a34; border-radius: 3px; margin-top: .35rem; overflow: hidden; min-width: 70px; max-width: 130px; }}
+  .bar-fill {{ height: 100%; background: linear-gradient(90deg, var(--accent), var(--accent2)); border-radius: 3px; }}
+
+  .model-card {{ background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 1.1rem 1.25rem; margin: 1rem 0; }}
+  .model-card header {{ display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; margin-bottom: .7rem; }}
+  .model-card h3 {{ font-size: 1.05rem; margin: 0; font-weight: 650; }}
+  .badge {{ background: var(--card2); border: 1px solid var(--line); color: var(--muted); padding: .15rem .5rem; border-radius: 999px; font-size: .75rem; }}
+  .error-note {{ color: var(--warn); font-size: .82rem; background: rgba(255,180,84,.08); border: 1px solid rgba(255,180,84,.25); border-radius: 8px; padding: .45rem .7rem; margin: .4rem 0; }}
+
+  footer {{ margin-top: 2rem; color: var(--muted); font-size: .8rem; border-top: 1px solid var(--line); padding-top: 1rem; }}
+  .legend {{ display: flex; align-items: center; gap: .4rem; color: var(--muted); font-size: .75rem; margin: .3rem 0 1.2rem; }}
+  .legend .swatch {{ width: 46px; height: 6px; background: linear-gradient(90deg, var(--accent), var(--accent2)); border-radius: 3px; }}
+  h2 {{ font-size: 1.15rem; margin: 0 0 .4rem; }}
+  h2 .h-sub {{ color: var(--muted); font-weight: 400; font-size: .85rem; }}
+  .note {{ color: var(--muted); font-size: .78rem; margin: .35rem 0 1.2rem; }}
+  .effect {{ max-width: 460px; font-size: .82rem; color: var(--muted); }}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="hero">
+    <h1>Local Model Performance Report <span class="sub">— Ollama</span></h1>
+    <div class="meta">Host <code>{_esc(host)}</code> · Runs per prompt <code>{runs}</code> · Timestamp <code>{_esc(ts)}</code></div>
+    <div class="stats">
+      <div class="stat"><div class="k">Models tested</div><div class="v">{model_count}</div></div>
+      <div class="stat"><div class="k">Successful</div><div class="v">{n_ok}</div></div>
+      <div class="stat"><div class="k">With errors</div><div class="v">{model_count - n_ok}</div></div>
+      <div class="stat"><div class="k">Fastest</div><div class="v">{_esc(fastest)}</div></div>
+    </div>
+  </header>
+
+  <section>
+    <h2>Leaderboard <span class="h-sub">by overall median tokens/sec — hover any column title for its definition</span></h2>
+    <div class="legend"><span class="swatch"></span><span>relative speed (scaled to fastest successful model)</span></div>
+    <table class="leader">
+      <thead><tr>{''.join(f'<th>{_tip(t, d)}</th>' for t, d in LEADER_HEADERS)}</tr></thead>
+      <tbody>{''.join(rows)}</tbody>
+    </table>
+  </section>
+
+  <section style="margin-top:1.5rem;">
+    <h2>Ollama performance settings <span class="h-sub">— read from the environment that generated this report</span></h2>
+    <p class="note">Set a missing value with a <code>setx</code> command (restart the Ollama server afterwards). Unset values are shown as <em>not set</em>; the server uses its own default.</p>
+    <table class="settings">
+      <thead><tr><th>Setting</th><th>Value</th><th>Effect</th><th>Set via</th></tr></thead>
+      <tbody>{''.join(settings_rows)}</tbody>
+    </table>
+  </section>
+
+  <section style="margin-top:1.5rem;">
+    <h2>Per-model detail</h2>
+    <p class="note">Hover any column title for its definition. Context length is shown only when the server reports it.</p>
+    {''.join(model_sections)}
+  </section>
+
+  <footer>
+    Generated by <b>model_testing</b> · <a href="results.json" style="color:var(--accent2);">results.json</a> ·
+    <a href="summary.csv" style="color:var(--accent2);">summary.csv</a> · <a href="report.md" style="color:var(--accent2);">report.md</a>
+  </footer>
+</div>
+</body>
+</html>"""
+
+
+def write_html(payload: dict, out_path: str) -> str:
+    with open(out_path, "w", encoding="utf-8") as f:
+        f.write(render_html(payload))
+    return out_path

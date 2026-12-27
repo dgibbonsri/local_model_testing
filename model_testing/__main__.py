@@ -1,0 +1,91 @@
+"""CLI entry point: python -m model_testing"""
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+import time
+
+from .ollama_client import list_models, OllamaError
+from .runner import run_model
+from .report import write_reports
+from .prompts import PROMPTS
+
+
+def parse_args():
+    ap = argparse.ArgumentParser(description="Cycle through local Ollama models and run a performance test.")
+    ap.add_argument("--host", default="http://localhost:11434", help="Ollama host URL")
+    ap.add_argument("--runs", type=int, default=3, help="Measured runs per prompt per model (default 3)")
+    ap.add_argument("--timeout", type=float, default=180.0, help="Per-request timeout in seconds (default 180)")
+    ap.add_argument("--prompts", default="all", help="Comma-separated prompt ids or 'all' (default all)")
+    ap.add_argument("--out", default="results", help="Output directory (default results/)")
+    ap.add_argument("--keep-going", action="store_true", default=True, help="Continue past per-model errors (default)")
+    ap.add_argument("--stop-on-error", action="store_false", dest="keep_going", help="Stop at first model error")
+    ap.add_argument("--verbose", action="store_true", help="Print per-run progress")
+    ap.add_argument("--exclude", default="", help="Comma-separated model names to skip")
+    return ap.parse_args()
+
+
+def main() -> int:
+    args = parse_args()
+
+    valid_ids = {p["id"] for p in PROMPTS}
+    if args.prompts.strip().lower() == "all":
+        prompt_filter = None
+    else:
+        prompt_filter = {x.strip() for x in args.prompts.split(",") if x.strip()}
+        unknown = prompt_filter - valid_ids
+        if unknown:
+            print(f"Unknown prompt id(s): {unknown}. Valid: {sorted(valid_ids)}", file=sys.stderr)
+            return 2
+
+    print(f"Connecting to Ollama at {args.host} ...")
+    try:
+        models = list_models(args.host)
+    except OllamaError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+
+    exclude = {x.strip() for x in args.exclude.split(",") if x.strip()}
+    models = [m for m in models if m.name not in exclude]
+    if not models:
+        print("No models to test.", file=sys.stderr)
+        return 1
+
+    print(f"Found {len(models)} model(s):")
+    for m in models:
+        print(f"  - {m.name}  ({m.family}, {m.parameter_size}, {m.quantization})")
+
+    results = []
+    for m in models:
+        print(f"\n=== {m.name} ===")
+        t0 = time.perf_counter()
+        try:
+            res = run_model(args.host, m, runs=args.runs, timeout=args.timeout,
+                            prompt_filter=prompt_filter, verbose=args.verbose)
+        except Exception as e:  # last-resort guard
+            res = {"model": m.name, "family": m.family, "parameter_size": m.parameter_size,
+                   "quantization": m.quantization, "context_length": m.context_length,
+                   "runner": m.runner, "size_bytes": m.size_bytes,
+                   "capabilities": m.capabilities, "warmup_ms": None,
+                   "prompts": [], "error": f"unexpected: {e}"}
+        results.append(res)
+        if args.verbose:
+            print(f"  done in {time.perf_counter() - t0:.1f}s")
+        if res.get("error") and not args.keep_going:
+            print("Stopping after first model error (--keep-going disabled).", file=sys.stderr)
+            break
+
+    out_dir = os.path.abspath(args.out)
+    report = write_reports(results, out_dir, args.host, args.runs)
+
+    print(f"\nResults saved to: {report['dir']}")
+    print(f"  JSON : {report['json']}")
+    print(f"  MD   : {report['md']}")
+    print(f"  HTML : {report['html']}")
+    print(f"  CSV  : {report['csv']}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
