@@ -1,0 +1,205 @@
+"""Per-model tuning: option definitions, hardware detection, recommendations."""
+from __future__ import annotations
+
+import glob
+import json
+import os
+import subprocess
+import urllib.parse
+from dataclasses import dataclass
+
+from .ollama_client import _request_json
+
+# key, label, minimum, maximum, explanation
+OPTIONS = [
+    ("num_ctx", "Context (tokens)", 512, 1048576,
+     "How much text the model can keep in view. Smaller uses less memory, which leaves "
+     "more room for the model on the GPU. Too small and long chats or files get cut off."),
+    ("num_gpu", "GPU layers", 0, 999,
+     "How many model layers go on the GPU. 99 = all of them (fastest, but fails if they "
+     "do not fit), 0 = CPU only. Blank lets Ollama decide."),
+    ("num_thread", "CPU threads", 1, 512,
+     "CPU threads for the part of the model not on the GPU. More is not always faster: "
+     "slow efficiency cores can hold the others back."),
+]
+_LIMITS = {key: (label, lo, hi) for key, label, lo, hi, _ in OPTIONS}
+
+HOW_TO = """\
+IN THIS APP
+Pick a model above, type values (blank = Ollama's default) and click Apply, or click
+"Use recommended". Sweeps use these settings while "Use tuning settings" is ticked on
+the Run tab. They are saved in tuning.json and do not affect other programs.
+To check a setting really helps: run a sweep with it, then without, and compare tok/s.
+
+EVERYWHERE, FOR ONE MODEL
+"Save as Ollama model" creates a copy with the settings built in, usable from any program.
+It shares the original's weights, so it takes almost no disk space. By hand:
+    Put these lines in a file called Modelfile:
+        FROM qwen3.5:4b
+        PARAMETER num_ctx 16384
+        PARAMETER num_gpu 99
+    Then run:  ollama create qwen3.5:4b-tuned -f Modelfile
+    To undo:   ollama rm qwen3.5:4b-tuned
+
+FOR ONE CHAT
+Inside `ollama run`, type:  /set parameter num_ctx 16384
+
+EVERY MODEL (server-wide)
+See "Ollama server settings" on the Report tab for each setting and its command.
+"""
+
+
+@dataclass
+class Hardware:
+    gpu_name: str = ""
+    vram_bytes: int = 0
+    ram_bytes: int = 0
+    fast_cores: int = 0
+
+    def describe(self) -> str:
+        gpu = (f"{self.gpu_name} ({self.vram_bytes / 2**30:.0f} GB)" if self.vram_bytes
+               else "no NVIDIA GPU detected")
+        ram = f"{self.ram_bytes / 2**30:.0f} GB" if self.ram_bytes else "unknown"
+        return f"GPU: {gpu}   |   RAM: {ram}   |   Main CPU cores: {self.fast_cores or 'unknown'}"
+
+
+def _fast_cores() -> int:
+    """Physical cores, leaving out low-power cores under 60% of the top clock."""
+    cores: dict[tuple[str, str], int] = {}
+    for cpu in glob.glob("/sys/devices/system/cpu/cpu[0-9]*"):
+        try:
+            values = []
+            for name in ("topology/physical_package_id", "topology/core_id",
+                         "cpufreq/cpuinfo_max_freq"):
+                with open(os.path.join(cpu, name)) as f:
+                    values.append(f.read().strip())
+            cores[(values[0], values[1])] = int(values[2])
+        except (OSError, ValueError):
+            continue
+    if cores:
+        top = max(cores.values())
+        return sum(1 for freq in cores.values() if freq >= 0.6 * top)
+    return max(1, (os.cpu_count() or 2) // 2)
+
+
+def detect_hardware() -> Hardware:
+    hw = Hardware(fast_cores=_fast_cores())
+    try:
+        out = subprocess.run(
+            ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=10, check=True).stdout
+        name, mib = out.strip().splitlines()[0].rsplit(",", 1)
+        hw.gpu_name, hw.vram_bytes = name.strip(), int(mib) * 2**20
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        pass
+    try:
+        hw.ram_bytes = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    except (AttributeError, OSError, ValueError):
+        pass
+    return hw
+
+
+def is_local(host: str) -> bool:
+    return urllib.parse.urlsplit(host).hostname in ("localhost", "127.0.0.1", "::1")
+
+
+def clean(values: dict) -> dict:
+    """Validate settings, dropping blanks. Raises ValueError with a readable message."""
+    out = {}
+    for key, value in values.items():
+        if key not in _LIMITS or value is None or str(value).strip() == "":
+            continue
+        label, lo, hi = _LIMITS[key]
+        try:
+            number = int(str(value).strip())
+        except ValueError:
+            raise ValueError(f"{label} must be a whole number, or blank.") from None
+        if not lo <= number <= hi:
+            raise ValueError(f"{label} must be between {lo} and {hi}.")
+        out[key] = number
+    return out
+
+
+def describe(options: dict | None) -> str:
+    names = {"num_ctx": "ctx", "num_gpu": "gpu", "num_thread": "threads"}
+    return " ".join(f"{names[k]}={options[k]}" for k in names if k in (options or {})) or "default"
+
+
+def find_oom(out_dir: str, current: list[dict] | None = None) -> dict[str, set[str]]:
+    """Models that ran out of GPU memory, and under which GPU setting.
+
+    Looks at saved sweeps plus `current`, the results of a sweep not yet saved.
+    """
+    found: dict[str, set[str]] = {}
+    sweeps = [current or []]
+    for path in glob.glob(os.path.join(glob.escape(out_dir), "*", "results.json")):
+        try:
+            with open(path, encoding="utf-8") as f:
+                sweeps.append(json.load(f)["models"])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    for models in sweeps:
+        try:
+            for m in models:
+                errors = [m.get("error")] + [p.get("error") for p in m.get("prompts") or []]
+                if any("out of memory" in (e or "").lower() for e in errors):
+                    layers = (m.get("tuning") or {}).get("num_gpu")
+                    if layers != 0:
+                        found.setdefault(m["model"], set()).add("auto" if layers is None else "set")
+        except (KeyError, TypeError, AttributeError):
+            continue
+    return found
+
+
+def recommend(name: str, size_bytes: int, context_length: int | None,
+              hw: Hardware, oom: dict[str, set[str]]) -> tuple[dict, str]:
+    """Rule-of-thumb starting point: (options, reason)."""
+    gb, vram, ram = size_bytes / 1e9, hw.vram_bytes, hw.ram_bytes
+    threads = max(1, hw.fast_cores - 2) if hw.fast_cores > 3 else max(1, hw.fast_cores)
+    limit = context_length or 1048576
+    failed = oom.get(name, set())
+
+    if not size_bytes:
+        return {}, "Model size unknown, so no recommendation."
+    if ram and size_bytes > 0.85 * (ram + vram):
+        return {}, f"Too big for this computer ({gb:.1f} GB). Choose a smaller model."
+    # Room needed beyond the weights: about 0.6 GB at 8K context, 0.9 GB at 16K.
+    if vram and not failed and size_bytes + 0.6e9 <= vram:
+        ctx = 16384 if size_bytes + 0.9e9 <= vram else 8192
+        return ({"num_ctx": min(ctx, limit), "num_gpu": 99},
+                "Should fit entirely on the GPU, which is much faster than sharing with the CPU.")
+    options = {"num_ctx": min(8192, limit), "num_thread": threads}
+    if "auto" in failed:
+        options["num_gpu"] = 0
+        return options, ("Ran out of GPU memory in an earlier sweep. CPU only should load, but "
+                         "slowly; a smaller model is a better choice.")
+    if not vram:
+        return options, "Runs on the CPU. Leaves two main cores free, which is often fastest."
+    if "set" in failed:
+        return options, ("Ran out of GPU memory with GPU layers set by hand. Leave that blank so "
+                         "Ollama splits the model between GPU and CPU.")
+    return options, ("Too big for the GPU alone, so it is split with the CPU. A smaller context "
+                     "and fewer threads usually help.")
+
+
+def load_tuning(path: str) -> dict[str, dict]:
+    try:
+        with open(path, encoding="utf-8") as f:
+            return {str(name): clean(opts) for name, opts in json.load(f).items()}
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, AttributeError) as e:
+        raise ValueError(f"Could not read {path}: {e}") from e
+
+
+def save_tuning(path: str, tuning: dict[str, dict]) -> None:
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({n: o for n, o in sorted(tuning.items()) if o}, f, indent=2)
+    os.replace(tmp, path)
+
+
+def create_tuned_model(host: str, source: str, new_name: str, options: dict) -> None:
+    _request_json("POST", f"{host}/api/create",
+                  {"model": new_name, "from": source, "parameters": options, "stream": False},
+                  timeout=120)

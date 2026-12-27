@@ -10,6 +10,7 @@ from .ollama_client import list_models, OllamaError
 from .runner import run_model
 from .report import write_reports
 from .prompts import PROMPTS
+from .tuning import describe, detect_hardware, find_oom, is_local, load_tuning, recommend
 
 
 def parse_args():
@@ -23,6 +24,8 @@ def parse_args():
     ap.add_argument("--stop-on-error", action="store_false", dest="keep_going", help="Stop at first model error")
     ap.add_argument("--verbose", action="store_true", help="Print per-run progress")
     ap.add_argument("--exclude", default="", help="Comma-separated model names to skip")
+    ap.add_argument("--tuning", choices=["saved", "recommended", "none"], default="saved",
+                    help="Settings to use: saved in the app's Tuning tab (default), recommended, or none")
     return ap.parse_args()
 
 
@@ -56,18 +59,36 @@ def main() -> int:
     for m in models:
         print(f"  - {m.name}  ({m.family}, {m.parameter_size}, {m.quantization})")
 
+    tuning = {}
+    if args.tuning == "saved":
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        try:
+            tuning = load_tuning(os.path.join(root, "tuning.json"))
+        except ValueError as e:
+            print(f"Error: {e}", file=sys.stderr)
+            return 2
+    elif args.tuning == "recommended":
+        if not is_local(args.host):
+            print("Recommendations need a local Ollama server.", file=sys.stderr)
+            return 2
+        hw, oom = detect_hardware(), find_oom(os.path.abspath(args.out))
+        tuning = {m.name: recommend(m.name, m.size_bytes, m.context_length, hw, oom)[0]
+                  for m in models}
+
     results = []
     for m in models:
         print(f"\n=== {m.name} ===")
+        print(f"  settings: {describe(tuning.get(m.name))}")
         t0 = time.perf_counter()
         try:
             res = run_model(args.host, m, runs=args.runs, timeout=args.timeout,
-                            prompt_filter=prompt_filter, verbose=args.verbose)
+                            prompt_filter=prompt_filter, verbose=args.verbose,
+                            tuning=tuning.get(m.name))
         except Exception as e:  # last-resort guard
             res = {"model": m.name, "family": m.family, "parameter_size": m.parameter_size,
                    "quantization": m.quantization, "context_length": m.context_length,
                    "runner": m.runner, "size_bytes": m.size_bytes,
-                   "capabilities": m.capabilities, "warmup_ms": None,
+                   "capabilities": m.capabilities, "tuning": tuning.get(m.name), "warmup_ms": None,
                    "prompts": [], "error": f"unexpected: {e}"}
         results.append(res)
         if args.verbose:

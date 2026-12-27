@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import time
 
+from .metrics import fmt_seconds
 from .ollama_client import OllamaError, generate, ModelInfo
 from .prompts import PROMPTS
 
@@ -43,7 +44,9 @@ def run_model(host: str, model: ModelInfo, runs: int = 3,
               timeout: float = 180.0,
               prompt_filter: set[str] | None = None,
               verbose: bool = False,
-              smartness: bool = False) -> dict:
+              smartness: bool = False,
+              tuning: dict | None = None) -> dict:
+    tuning = dict(tuning or {})
     result = {
         "model": model.name,
         "family": model.family,
@@ -53,6 +56,7 @@ def run_model(host: str, model: ModelInfo, runs: int = 3,
         "runner": model.runner,
         "size_bytes": model.size_bytes,
         "capabilities": model.capabilities,
+        "tuning": tuning,
         "warmup_ms": None,
         "prompts": [],
         "error": None,
@@ -62,10 +66,10 @@ def run_model(host: str, model: ModelInfo, runs: int = 3,
     # Warmup: uncounted single short call to force load
     try:
         warm = generate(host, model.name, "Hi.", timeout=timeout,
-                        options={"temperature": 0.2, "num_predict": 8})
+                        options={**tuning, "temperature": 0.2, "num_predict": 8})
         result["warmup_ms"] = warm.load_duration_ms or None
         if verbose:
-            print(f"  warmup load: {result['warmup_ms']} ms")
+            print(f"  warmup load: {fmt_seconds(result['warmup_ms'])} s")
     except OllamaError as e:
         result["error"] = f"warmup failed: {e}"
         if verbose:
@@ -76,7 +80,8 @@ def run_model(host: str, model: ModelInfo, runs: int = 3,
     if smartness:
         try:
             from .smartness_tests import SMARTNESS_TESTS
-            result["smartness"] = run_smartness(host, model, SMARTNESS_TESTS, timeout=timeout, verbose=verbose)
+            result["smartness"] = run_smartness(host, model, SMARTNESS_TESTS, timeout=timeout,
+                                                 verbose=verbose, tuning=tuning)
         except Exception as e:
             result["smartness"] = {
                 "error": f"smartness test failed: {e}"
@@ -92,6 +97,7 @@ def run_model(host: str, model: ModelInfo, runs: int = 3,
             "error": None,
         }
         options = {
+            **tuning,
             "temperature": 0.2,
             "num_predict": spec["max_tokens"],
         }
@@ -122,7 +128,7 @@ def run_model(host: str, model: ModelInfo, runs: int = 3,
                 prompt_result["runs"].append(run)
                 if verbose:
                     print(f"  [{spec['id']}] run {i+1}: {run['eval_tokens_per_sec']} tok/s, "
-                          f"ttft={run['ttft_ms']} ms, sanity={'OK' if ok else 'FAIL: ' + reason}")
+                          f"ttft={fmt_seconds(run['ttft_ms'])} s, sanity={'OK' if ok else 'FAIL: ' + reason}")
             except OllamaError as e:
                 prompt_result["error"] = str(e)
                 if verbose:
@@ -134,7 +140,8 @@ def run_model(host: str, model: ModelInfo, runs: int = 3,
 
 # ------- Smartness tests -------
 
-def run_smartness(host: str, model: ModelInfo, tests: list[dict], timeout: float = 180.0, verbose: bool = False) -> dict:
+def run_smartness(host: str, model: ModelInfo, tests: list[dict], timeout: float = 180.0, verbose: bool = False,
+                  tuning: dict | None = None) -> dict:
     """Run a predefined set of sanity / correctness tests.
     Returns a dict with overall accuracy and per-test results.
     """
@@ -146,7 +153,7 @@ def run_smartness(host: str, model: ModelInfo, tests: list[dict], timeout: float
         expected = test.get("expected") or ""
         check_func = test.get("check") or (lambda resp: (expected.lower() in resp.lower(), f"contains expected '{expected}'"))
         try:
-            res = generate(host, model.name, prompt, timeout=timeout, options={"temperature": 0.2, "num_predict": 128})
+            res = generate(host, model.name, prompt, timeout=timeout, options={**(tuning or {}), "temperature": 0.2, "num_predict": 128})
             ok, reason = check_func(res.text)
             if ok:
                 passed += 1

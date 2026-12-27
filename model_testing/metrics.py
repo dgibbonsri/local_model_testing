@@ -11,6 +11,16 @@ def _median(values: list[float]) -> float | None:
     return round(statistics.median(vals), 2)
 
 
+def fmt_seconds(ms: float | None) -> str:
+    """Format a millisecond measurement as seconds, e.g. 1234.5 -> '1.234'."""
+    return f"{ms / 1000.0:.3f}" if isinstance(ms, (int, float)) else "—"
+
+
+def fmt_size_gb(size_bytes: int | None) -> str:
+    """Format bytes as decimal GB (same unit as `ollama list`)."""
+    return f"{size_bytes / 1e9:.2f}" if size_bytes else "—"
+
+
 def aggregate_model(model_result: dict) -> dict:
     prompt_summaries = []
     for p in model_result.get("prompts", []):
@@ -42,6 +52,12 @@ def aggregate_model(model_result: dict) -> dict:
         "parameter_size": model_result.get("parameter_size"),
         "quantization": model_result.get("quantization"),
         "context_length": model_result.get("context_length"),
+        "size_bytes": model_result.get("size_bytes"),
+        "release_date": model_result.get("release_date"),
+        "developer": model_result.get("developer"),
+        "country": model_result.get("country"),
+        "tuning": model_result.get("tuning") or {},
+        "recommended": model_result.get("recommended"),
         "overall_median_tokens_per_sec": overall,
         "warmup_ms": model_result.get("warmup_ms"),
         "total_runs": total_runs,

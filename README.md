@@ -20,6 +20,7 @@ standardized performance test per model, and saves structured results.
 - view the results in a built-in Report tab (leaderboard, per-model detail,
   and current Ollama performance settings) — auto-selected when a sweep finishes
 - open the HTML report in the browser
+- view previous sweeps: pick one from the list at the top of the Report tab
 
 **CLI:**
 ```
@@ -34,6 +35,8 @@ python -m model_testing --verbose
 - `--out DIR` — results directory (default `results/`)
 - `--exclude name1,name2` — skip models
 - `--stop-on-error` — abort at first model error (default: continue)
+- `--tuning saved|recommended|none` — per-model settings to use (default `saved`,
+  i.e. those set in the app's Tuning tab)
 - `--verbose` — print per-run progress
 
 ## Output
@@ -43,13 +46,25 @@ python -m model_testing --verbose
 - `report.html` — self-contained, view-in-any-browser report:
   - leaderboard sorted by overall median tok/s (relative-speed bars)
   - hover any column header or setting name for its definition
-  - "Ollama performance settings" section: current values read from the
-    generation environment (OLLAMA_FLASH_ATTENTION, OLLAMA_KV_CACHE_TYPE,
-    OLLAMA_CONTEXT_LENGTH, OLLAMA_NUM_PARALLEL, OLLAMA_MAX_LOADED_MODELS,
-    OLLAMA_KEEP_ALIVE, OLLAMA_NUM_THREADS, OLLAMA_GPU_LAYERS, OLLAMA_HOST)
-    with a `setx` command for each; unset values show "not set — using server default"
+  - recommended settings per model, next to the ones used
+  - "Ollama server settings" section: values read from the Ollama service (or the
+    current environment), with how to change each on this system
   - per-model detail cards with per-prompt medians and context-length handling
 - `summary.csv` — one row per model
+
+## Tuning
+The app's **Tuning** tab sets context size (`num_ctx`), GPU layers (`num_gpu`) and
+CPU threads (`num_thread`) per model, recommends values for this computer, and
+explains how to make them permanent. "Save as Ollama model" creates a copy with
+the settings built in. Recommendations are rules of thumb based on model size, GPU
+memory, CPU cores and earlier out-of-memory errors: sweep again to confirm them.
+Settings are stored in `tuning.json` (not committed).
+
+## Release date and country
+Ollama provides neither. Known release dates are listed in
+`model_testing/release_dates.py`; others come from the model's Hugging Face page
+(needs internet) and are marked `~` as approximate. Country is where the original
+model's developer is based, from `model_testing/origins.py`. Unknown values show "—".
 
 ## What it measures
 Per run: total latency, time-to-first-token, load duration, generation

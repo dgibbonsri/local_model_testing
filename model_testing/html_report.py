@@ -3,17 +3,27 @@ from __future__ import annotations
 
 import html
 import os
+import shlex
+import subprocess
+import sys
+
+from .metrics import aggregate_model, fmt_seconds, fmt_size_gb
+from .tuning import describe
 
 LEADER_HEADERS = [
     ("Model", "Ollama model identifier (name:tag) exactly as reported by the local server."),
+    ("Released", "Public release date of the model. A ~ marks an approximate date: when its Hugging Face page was created."),
+    ("Country", "Country where the developer of the original model is based."),
     ("Family", "Underlying model family (e.g. qwen35, gpt-oss, llama) as reported by the server."),
     ("Params", "Parameter count as reported by the server (e.g. 27.3B)."),
     ("Quant", "Weight quantization (e.g. IQ3_XXS, MXFP4). Lower precision generally speeds inference on the same hardware."),
+    ("Size (GB)", "Size of the installed model on disk, in gigabytes (1 GB = 1,000,000,000 bytes, as in `ollama list`)."),
     ("Ctx", "Maximum context window in tokens, as reported by the server."),
     ("Tok/s", "Overall median generation tokens per second: equal-weighted mean of per-prompt medians."),
-    ("Warmup (ms)", "Wall-clock time for the first uncounted warmup call to load the model into memory."),
+    ("Warmup (s)", "Time in seconds for the first uncounted warmup call to load the model into memory."),
     ("Sanity", "Runs that passed the basic sanity check (non-empty, no error/refusal marker), shown as passed/total."),
     ("Accuracy (%)", "Overall accuracy percentage from smartness tests, if present."),
+    ("Settings", "Tuning settings used in this sweep: ctx = context size, gpu = layers on the GPU, threads = CPU threads."),
     ("Error", "Warmup or run error message, if any. Models with errors are ranked last."),
 ]
 
@@ -21,8 +31,8 @@ DETAIL_HEADERS = [
     ("Prompt", "The fixed prompt used for this run series (short factual / medium summarization / code generation)."),
     ("Runs", "Measured runs completed for this prompt (capped by timeout/errors)."),
     ("Median tok/s", "Median generation tokens per second across the measured runs for this prompt."),
-    ("Median TTFT (ms)", "Median time from request start to the first generated token."),
-    ("Median latency (ms)", "Median total request latency, wall-clock from request start to the final response."),
+    ("Median TTFT (s)", "Median time in seconds from request start to the first generated token."),
+    ("Median latency (s)", "Median total request latency in seconds, wall-clock from request start to the final response."),
     ("Sanity", "Runs that passed the sanity check for this prompt, shown as passed/total."),
 ]
 
@@ -45,12 +55,6 @@ SETTINGS = [
     ("OLLAMA_KEEP_ALIVE",
      "Duration a loaded model stays in memory after a request (e.g. 5m, or -1 to keep it forever).",
      "5m"),
-    ("OLLAMA_NUM_THREADS",
-     "CPU threads used for inference (one per physical core is typical; higher can help on multicore but increases memory bandwidth use).",
-     "8"),
-    ("OLLAMA_GPU_LAYERS",
-     "Number of layers offloaded to the GPU. -1 auto-offloads all layers.",
-     "-1"),
     ("OLLAMA_HOST",
      "Address of the Ollama server. Set via Ollama config or the server environment, not through this report.",
      None),
@@ -85,12 +89,50 @@ def _bar(value, max_value) -> str:
     return f'<div class="bar"><div class="bar-fill" style="width:{pct:.1f}%"></div></div>'
 
 
+def _service_environment() -> dict[str, str] | None:
+    """Environment of the systemd Ollama service, or None if there is no such service."""
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        text = subprocess.run(
+            ["systemctl", "show", "ollama", "-p", "LoadState", "-p", "Environment"],
+            capture_output=True, text=True, timeout=5, check=True).stdout
+        props = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+        if props.get("LoadState") != "loaded":
+            return None
+        return dict(v.split("=", 1) for v in shlex.split(props.get("Environment", "")) if "=" in v)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def settings_help() -> str:
+    """How to change a server-wide setting on this system."""
+    if _service_environment() is not None:
+        return ("To change one: run 'sudo systemctl edit ollama', add the line shown under a "
+                "[Service] heading, save, then run 'sudo systemctl restart ollama'.")
+    if sys.platform.startswith("win"):
+        return "To change one: run the command shown, then quit and reopen Ollama."
+    if sys.platform == "darwin":
+        return "To change one: run the command shown, then quit and reopen Ollama."
+    return "To change one: run the command shown in the terminal that starts 'ollama serve', then restart it."
+
+
 def collect_ollama_settings() -> list[dict]:
-    """Read performance-impacting Ollama settings from the current environment."""
+    """Read performance-impacting settings from the Ollama service, or else this environment."""
+    service = _service_environment()
+    env = os.environ if service is None else service
+    if service is not None:
+        template = 'Environment="{}={}"'
+    elif sys.platform.startswith("win"):
+        template = "setx {} {}"
+    elif sys.platform == "darwin":
+        template = "launchctl setenv {} {}"
+    else:
+        template = "export {}={}"
     out = []
     for name, effect, example in SETTINGS:
-        value = os.environ.get(name)
-        set_via = f"setx {name} {example}" if example is not None else None
+        value = env.get(name)
+        set_via = template.format(name, example) if example is not None else None
         out.append({
             "name": name,
             "value": value if value not in (None, "") else None,
@@ -106,7 +148,6 @@ def render_html(payload: dict) -> str:
     runs = payload["runs_per_prompt"]
     models = payload["models"]
 
-    from .metrics import aggregate_model
     summaries = [aggregate_model(r) for r in models]
     summaries.sort(key=lambda s: (s["overall_median_tokens_per_sec"] is None,
                                   -(s["overall_median_tokens_per_sec"] or 0)))
@@ -124,15 +165,19 @@ def render_html(payload: dict) -> str:
         rows.append(f"""
         <tr{row_class}>
           <td class="model">{_esc(s['model'])}</td>
+          <td style="white-space:nowrap">{_esc(s['release_date'])}</td>
+          <td>{_esc(s['country'])}</td>
           <td>{_esc(s['family'])}</td>
           <td>{_esc(s['parameter_size'])}</td>
           <td>{_esc(s['quantization'])}</td>
+          <td class="num">{fmt_size_gb(s['size_bytes'])}</td>
           <td>{_fmt_ctx(s['context_length'])}</td>
           <td class="num">{_num(s['overall_median_tokens_per_sec'])}
             {_bar(s['overall_median_tokens_per_sec'], max_overall)}</td>
-          <td class="num">{_num(s['warmup_ms'], '{:.0f}')}</td>
+          <td class="num">{fmt_seconds(s['warmup_ms'])}</td>
           <td class="num">{_esc(sanity)}</td>
           <td class="num">{_num(s.get('smartness_accuracy'), '{:.1f}') if s.get('smartness_accuracy') is not None else ''}</td>
+          <td>{_esc(describe(s['tuning']))}</td>
           <td class="err-col">{err_cell}</td>
         </tr>""")
 
@@ -146,8 +191,8 @@ def render_html(payload: dict) -> str:
               <td>{_esc(p['label'])}</td>
               <td class="num">{p['runs_completed']}</td>
               <td class="num">{_num(p['median_eval_tokens_per_sec'])}</td>
-              <td class="num">{_num(p['median_ttft_ms'], '{:.0f}')}</td>
-              <td class="num">{_num(p['median_latency_ms'], '{:.0f}')}</td>
+              <td class="num">{fmt_seconds(p['median_ttft_ms'])}</td>
+              <td class="num">{fmt_seconds(p['median_latency_ms'])}</td>
               <td class="num">{p['sanity_pass_count']}/{p['runs_completed']}</td>
             </tr>""")
         err_note = f'<p class="error-note">Warmup error: {_esc(err)}</p>' if err else ''
@@ -160,9 +205,12 @@ def render_html(payload: dict) -> str:
         <section class="model-card" id="model-{_esc(s['model'].replace('/', '_').replace(':', '_'))}">
           <header>
             <h3>{_esc(s['model'])}</h3>
+            <span class="badge">released {_esc(s['release_date'])}</span>
+            <span class="badge">{_esc(s['developer'])}, {_esc(s['country'])}</span>
             <span class="badge">{_esc(s['family'])}</span>
             <span class="badge">{_esc(s['parameter_size'])}</span>
             <span class="badge">{_esc(s['quantization'])}</span>
+            <span class="badge">{fmt_size_gb(s['size_bytes'])} GB</span>
             <span class="badge">{_fmt_ctx(s['context_length'])} ctx</span>
             {ctx_note}
           </header>
@@ -188,6 +236,27 @@ def render_html(payload: dict) -> str:
           <td class="effect">{_esc(st['effect'])}</td>
           <td>{set_via_cell}</td>
         </tr>""")
+
+    rec_rows = []
+    for s in summaries:
+        rec = s["recommended"]
+        if rec:
+            rec_rows.append(f"""
+        <tr>
+          <td class="model">{_esc(s['model'])}</td>
+          <td>{_esc(describe(s['tuning']))}</td>
+          <td><code class="val">{_esc(describe(rec['options']))}</code></td>
+          <td class="effect">{_esc(rec['reason'])}</td>
+        </tr>""")
+    rec_section = f"""
+  <section style="margin-top:1.5rem;">
+    <h2>Recommended settings <span class="h-sub">— starting points based on this computer's hardware</span></h2>
+    <p class="note">Set these in the app's Tuning tab, then sweep again to confirm they help. ctx = <code>num_ctx</code>, gpu = <code>num_gpu</code>, threads = <code>num_thread</code>.</p>
+    <table class="settings">
+      <thead><tr><th>Model</th><th>Used in this sweep</th><th>Recommended</th><th>Why</th></tr></thead>
+      <tbody>{''.join(rec_rows)}</tbody>
+    </table>
+  </section>""" if rec_rows else ""
 
     model_count = len(models)
     fastest = None
@@ -299,11 +368,12 @@ def render_html(payload: dict) -> str:
     </table>
   </section>
 
+{rec_section}
   <section style="margin-top:1.5rem;">
-    <h2>Ollama performance settings <span class="h-sub">— read from the environment that generated this report</span></h2>
-    <p class="note">Set a missing value with a <code>setx</code> command (restart the Ollama server afterwards). Unset values are shown as <em>not set</em>; the server uses its own default.</p>
+    <h2>Ollama server settings <span class="h-sub">— apply to every model</span></h2>
+    <p class="note">{_esc(settings_help())} Unset values are shown as <em>not set</em>; the server uses its own default.</p>
     <table class="settings">
-      <thead><tr><th>Setting</th><th>Value</th><th>Effect</th><th>Set via</th></tr></thead>
+      <thead><tr><th>Setting</th><th>Value</th><th>Effect</th><th>Example</th></tr></thead>
       <tbody>{''.join(settings_rows)}</tbody>
     </table>
   </section>
