@@ -37,7 +37,6 @@ Refusals and empty replies fail. Length is not judged.
 
 ## Output — `results/<timestamp>/`
 - `results.json` — everything, machine-readable; the app reads only this.
-- `report.html` — the same results as a page, made again from `results.json` if outdated.
 
 ## CLI
 ```
@@ -73,7 +72,8 @@ python -m model_testing [--host URL] [--runs N] [--timeout SEC]
 - `launcher.py`, `ui.py`, `models_page.py`, `pi_page.py`, `pi_dialogs.py`, `skills_page.py`, `autotune_dialog.py` — desktop app.
 - `tests/` — unit tests with a fake Ollama server.
 - `model_testing/metrics.py` — aggregation, noise threshold and best model per job.
-- `model_testing/report.py` — saves and loads `results.json`, writes `report.html`.
+- `model_testing/report.py` — saves, loads and deletes `results.json`.
+- `model_testing/server_settings.py` — Ollama's own settings and commands that change them.
 - `model_testing/__main__.py` — CLI orchestration.
 
 ## Non-goals

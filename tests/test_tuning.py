@@ -73,8 +73,7 @@ class Recommend(unittest.TestCase):
             result = {"model": "tiny:1b", "size_bytes": 10**9, "prompts": [], "error": None}
             saved = write_reports([result], out, fake.host, 1, measured={"tiny:1b": m})
             self.assertEqual(saved["summaries"][0]["recommended"]["options"], {"num_ctx": 4096})
-            with open(saved["html"], encoding="utf-8") as f:
-                self.assertIn("Measured: 9.0 tok/s", f.read())
+            self.assertIn("Measured: 9.0 tok/s", saved["summaries"][0]["recommended"]["reason"])
 
     def test_fit_note(self):
         self.assertFalse(fit_note(10**11, HW)[0])

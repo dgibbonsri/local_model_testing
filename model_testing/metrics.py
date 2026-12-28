@@ -34,6 +34,12 @@ def fmt_spread(percent: float | None) -> str:
     return "" if percent is None else f"±{percent:.0f}%"
 
 
+def fmt_long_input(result: dict | None) -> str:
+    if not result:
+        return "—"
+    return fmt_seconds(result["total_ms"]) if result["passed"] else "failed"
+
+
 def gpu_percent(memory: dict | None) -> float | None:
     if not memory or not memory.get("size_bytes"):
         return None
@@ -104,6 +110,18 @@ def aggregate_model(model_result: dict) -> dict:
         "error": model_result.get("error"),
         "prompts": prompt_summaries,
     }
+
+
+def expected_seconds(summary: dict, prompts: list[str], runs: int, questions: int, long_input: bool) -> float | None:
+    """Roughly how long a benchmark of this model takes, judging by an earlier one."""
+    known = {p["prompt_id"]: p["median_latency_ms"] for p in summary["prompts"] if p["median_latency_ms"]}
+    if not known:
+        return None
+    usual = statistics.mean(known.values())  # for what that benchmark didn't ask
+    total = (summary["warmup_ms"] or 0) + sum(known.get(p, usual) for p in prompts) * runs + usual * questions
+    if long_input:
+        total += (summary["long_input"] or {}).get("total_ms") or usual
+    return total / 1000
 
 
 # ---- comparing benchmarks ----

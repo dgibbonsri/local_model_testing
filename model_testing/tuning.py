@@ -29,8 +29,8 @@ _LIMITS = {key: (label, lo, hi) for key, label, lo, hi, _ in OPTIONS}
 
 HOW_TO = """\
 IN THIS APP
-On "Per model", pick a model, type values (blank = Ollama decides, not 0) and click Apply, or click
-"Use recommended". Benchmarks use these settings while "My tuning settings" is ticked on
+On "Per model", pick a model, type values (blank = Ollama decides, not 0) and click Save, or click
+"Use recommended". Benchmarks use these settings while "With my tuning settings" is ticked on
 the Benchmarks page. They are saved in tuning.json and do not affect other programs.
 Recommendations start as estimates from your hardware. "Auto-tune" finds the fastest
 settings by trying them, and its result then becomes the recommendation.
@@ -51,7 +51,7 @@ FOR ONE CHAT
 Inside `ollama run`, type:  /set parameter num_ctx 16384
 
 EVERY MODEL (server-wide)
-Open "Server settings" above to see each one and copy its command.
+Open "Server settings" above, type the value you want and copy the command.
 """
 
 
@@ -122,16 +122,23 @@ def _ram_bytes() -> int:
         return 0
 
 
+def fit_label(size_bytes: int, hw: Hardware) -> str:
+    """How a model of this size runs on this computer, in a few words."""
+    if hw.ram_bytes and size_bytes > 0.85 * (hw.ram_bytes + hw.vram_bytes):
+        return "Too big"
+    if not hw.vram_bytes:
+        return "Runs on the CPU"
+    return "Fits on the GPU: fast" if size_bytes + 0.6e9 <= hw.vram_bytes else "Partly on the CPU: slower"
+
+
 def fit_note(size_bytes: int, hw: Hardware) -> tuple[bool, str]:
     """(will it fit at all?, what to expect) for a model of this size on this computer."""
-    gb = size_bytes / 1e9
-    if hw.ram_bytes and size_bytes > 0.85 * (hw.ram_bytes + hw.vram_bytes):
-        return False, f"{gb:.1f} GB is too big for this computer. It would fail or be extremely slow."
-    if hw.vram_bytes and size_bytes + 0.6e9 <= hw.vram_bytes:
-        return True, f"{gb:.1f} GB. It should fit on the GPU, so it should be fast."
-    if hw.vram_bytes:
-        return True, f"{gb:.1f} GB. Bigger than the GPU's memory, so part of it runs on the CPU."
-    return True, f"{gb:.1f} GB. It will run on the CPU."
+    label = fit_label(size_bytes, hw)
+    return label != "Too big", f"{size_bytes / 1e9:.1f} GB" + {
+        "Too big": " is too big for this computer. It would fail or be extremely slow.",
+        "Fits on the GPU: fast": ". It should fit on the GPU, so it should be fast.",
+        "Runs on the CPU": ". It will run on the CPU.",
+    }.get(label, ". Bigger than the GPU's memory, so part of it runs on the CPU.")
 
 
 def is_local(host: str) -> bool:

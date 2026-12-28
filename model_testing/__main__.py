@@ -108,8 +108,10 @@ def main() -> int:
                            measured=measured)
 
     print(f"\nResults saved to: {report['dir']}")
-    print(f"  JSON : {report['json']}")
-    print(f"  HTML : {report['html']}")
+    for s in report["summaries"]:
+        speed = s["overall_median_tokens_per_sec"]
+        print(f"  {s['model']:<32}" + ("failed" if s["error"] or speed is None else f"{speed:.1f} tok/s"))
+    print("See everything on the Results page of the app.")
     return 0
 
 

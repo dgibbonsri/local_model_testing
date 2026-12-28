@@ -1,14 +1,14 @@
-"""Saved benchmarks: results.json holds the data, report.html shows it."""
+"""Saved benchmarks: a folder with results.json for each."""
 from __future__ import annotations
 
-import html
+import contextlib
 import json
 import os
 from datetime import datetime, timezone
 
 from .metrics import aggregate_model
-from .html_report import FORMAT_TAG, collect_ollama_settings, write_html
 from .model_facts import add_release_dates, known_release_date, lookup_origin
+from .server_settings import collect_ollama_settings
 from .tuning import detect_hardware, is_local, recommend_all
 
 
@@ -47,7 +47,7 @@ def load_report(path: str) -> dict:
     results = payload["models"]
     _fill_missing(results)
     return {"dir": path, "json": os.path.join(path, "results.json"),
-            "html": os.path.join(path, "report.html"), "summaries": _summarize(results),
+            "summaries": _summarize(results),
             "server_settings": payload.get("server_settings"),  # None in older benchmarks
             "runs_per_prompt": payload.get("runs_per_prompt"), "note": payload.get("note") or ""}
 
@@ -68,27 +68,13 @@ def _write_json(payload: dict, path: str) -> None:
     os.replace(path + ".tmp", path)
 
 
-def current_html(path: str) -> str:
-    """HTML report to open for a saved benchmark.
-
-    report.html is made again from results.json if it is missing, came from an older
-    version of the app, or shows an outdated note.
-    """
-    with open(os.path.join(path, "results.json"), encoding="utf-8") as f:
-        payload = json.load(f)
-    note, target = payload.get("note"), os.path.join(path, "report.html")
-    try:
-        with open(target, encoding="utf-8") as f:
-            page = f.read()
-        if FORMAT_TAG in page and (f"Note <code>{html.escape(note)}</code>" in page if note
-                                   else "Note <code>" not in page):
-            return target
-    except (OSError, ValueError):
-        pass
-    _fill_missing(payload["models"])
-    if not any(m.get("recommended") for m in payload["models"]):
-        _add_recommendations(payload["models"], os.path.dirname(path), payload["host"], {})
-    return write_html(payload, target)
+def delete_report(path: str) -> None:
+    """Delete a saved benchmark, and the page that older versions of this app put beside it."""
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(os.path.join(path, "report.html"))
+    os.remove(os.path.join(path, "results.json"))
+    with contextlib.suppress(OSError):  # something else is in there
+        os.rmdir(path)
 
 
 def benchmark_time(path: str) -> datetime:
@@ -137,7 +123,6 @@ def write_reports(results: list[dict], out_dir: str, host: str, runs: int,
     os.makedirs(out_path, exist_ok=True)
 
     json_path = os.path.join(out_path, "results.json")
-    html_path = os.path.join(out_path, "report.html")
 
     add_release_dates(results, host)
     payload = {
@@ -152,7 +137,5 @@ def write_reports(results: list[dict], out_dir: str, host: str, runs: int,
         r["developer"], r["country"] = lookup_origin(r["model"], r.get("family"))
     _add_recommendations(results, out_dir, host, measured or {})
     _write_json(payload, json_path)
-    write_html(payload, html_path)
 
-    return {"dir": out_path, "json": json_path, "html": html_path,
-            "summaries": _summarize(results)}
+    return {"dir": out_path, "json": json_path, "summaries": _summarize(results)}

@@ -4,7 +4,6 @@ from __future__ import annotations
 import tkinter as tk
 from tkinter import font as tkfont, ttk
 
-# Same palette as the HTML report.
 BG, CARD, CARD2, LINE = "#0f1216", "#171c23", "#222a34", "#2f3946"
 TEXT, MUTED = "#e6e9ee", "#9aa5b3"
 ACCENT, ACCENT_HOVER, ON_ACCENT = "#4cc2a5", "#63d6b9", "#07211b"
@@ -150,7 +149,12 @@ def card(parent, title: str | None = None, px=int) -> ttk.Frame:
 
 def wrap(label: ttk.Label, container) -> None:
     """Break the label's lines where the container ends."""
-    container.bind("<Configure>", lambda e: label.configure(wraplength=max(100, e.width - 4)), add="+")
+    def fit(event):
+        width = max(100, event.width - 12)
+        # The label's own size can move the container by a pixel, so following that would never end.
+        if abs(width - int(str(label.cget("wraplength")) or 0)) > 6:
+            label.configure(wraplength=width)
+    container.bind("<Configure>", fit, add="+")
 
 
 def menu(parent, entries) -> tk.Menu:
@@ -160,6 +164,75 @@ def menu(parent, entries) -> tk.Menu:
     for label, command in entries:
         made.add_command(label=label, command=command)
     return made
+
+
+def show_buttons(buttons, wanted, **place) -> None:
+    """Pack only the wanted ones of these buttons, in this order."""
+    wanted = [b for b in buttons if b in wanted]
+    if wanted != [b for b in buttons if b.winfo_manager()]:
+        for b in buttons:
+            b.pack_forget()
+        for b in wanted:
+            b.pack(**place)
+
+
+class Tip:
+    """A small explanation that follows the pointer."""
+
+    def __init__(self, widget):
+        self.widget, self.text, self.window, self.waiting = widget, "", None, None
+        widget.bind("<Leave>", lambda _e: self.show(""), add="+")
+        widget.bind("<ButtonPress>", lambda _e: self.show(""), add="+")
+        widget.bind("<Destroy>", lambda _e: self.show(""), add="+")
+
+    def show(self, text: str) -> None:
+        if text == self.text:
+            return
+        self.text = text
+        if self.waiting:
+            self.widget.after_cancel(self.waiting)
+        if self.window:
+            self.window.destroy()
+        self.window = None
+        self.waiting = self.widget.after(450, self._open) if text else None
+
+    def _open(self):
+        self.waiting = None
+        root = self.widget.winfo_toplevel()
+        self.window = tk.Toplevel(root)
+        self.window.overrideredirect(True)
+        label = tk.Label(self.window, text=self.text, background=CARD2, foreground=TEXT, justify="left", padx=8, pady=6,
+                         wraplength=int(root.winfo_width() * 0.35), highlightthickness=1, highlightbackground=LINE)
+        label.pack()
+        x = min(self.widget.winfo_pointerx(), root.winfo_rootx() + root.winfo_width() - label.winfo_reqwidth() - 8)
+        self.window.geometry(f"+{x}+{self.widget.winfo_pointery() + 18}")
+
+
+# Heading of a column -> what it means.
+TIPS = {
+    "Good for": "What the model is best used for, from this app's own list. — means it isn't on the list.",
+    "Can do": "What it handles besides text: calling tools, reading images, hearing audio, thinking before it answers.",
+    "Released": "When the model came out. ~ means about: when its Hugging Face page was made.",
+    "Country": "Where the maker of the original model is based.",
+    "Params": "Number of parameters. More usually means better answers, but slower.",
+    "Quantization": "How far the weights were compressed. Fewer bits are smaller and faster, but less exact.",
+    "Size (GB)": "Size on disk. It needs at least this much memory to run.",
+    "Tok/s": "Tokens written per second, about 3/4 of a word each: the middle run of each prompt, averaged.",
+    "Tokens/sec": "Tokens written per second, about 3/4 of a word each, in the newest benchmark.",
+    "Last tok/s": "Tokens written per second, about 3/4 of a word each, in the newest benchmark.",
+    "Change": "Compared with the model's run before it with the same prompts. ≈ means it could be chance.",
+    "Smartness": "Right answers to the 27 questions. \"old\" scores used easier questions and don't compare.",
+    "On GPU": "Share of the model in GPU memory. The rest runs on the CPU, which is slower.",
+    "Long input (s)": "Seconds to read about 3,000 tokens and answer a question about them.",
+    "Warmup (s)": "Seconds to load the model into memory.",
+    "Sanity": "Replies that answered the prompt, out of all runs.",
+    "Runs on": "Where the model is expected to run on this computer.",
+    "Settings": "ctx = context size, gpu = layers on the GPU, threads = CPU threads. default = Ollama decides.",
+    "Your settings": "ctx = context size, gpu = layers on the GPU, threads = CPU threads. default = Ollama decides.",
+    "Server settings": "Settings of the Ollama server during the run. They apply to every model.",
+    "Based on": "Measured by auto-tune, or estimated from the model's size and this computer.",
+    "Context": "Tokens Pi may send to the model at once.",
+}
 
 
 def text_box(parent, root, height=6, mono=False) -> tk.Text:
@@ -197,15 +270,16 @@ class Table(ttk.Frame):
 
     columns: (key, heading, width, anchor, stretch). Rows: {"id", "cells": {key: text},
     "sort": {key: raw value}, "tags"}. Missing sort values always go last.
+    drop: columns to leave out, in this order, while the table is too narrow for all.
     """
 
-    def __init__(self, parent, columns, px, height=6, on_select=None):
+    def __init__(self, parent, columns, px, height=6, on_select=None, drop=()):
         super().__init__(parent, style="Plain.TFrame")
         self.columns, self.rows, self.on_select = columns, [], on_select
         self.sort_key, self.sort_desc = None, False
-        # Left-aligned text right after a right-aligned number needs a gap.
-        self.indent = {b[0]: "    " for a, b in zip(columns, columns[1:])
-                       if a[3] == "e" and b[3] == "w"}
+        self.keys, self.drop, self.fitted = [c[0] for c in columns], drop, True
+        self.widths = {c[0]: px(c[2]) for c in columns}
+        self.indent = {}
         self.tree = ttk.Treeview(self, columns=[c[0] for c in columns], show="headings",
                                  height=height, selectmode="browse")
         for key, heading, width, anchor, stretch in columns:
@@ -216,7 +290,7 @@ class Table(ttk.Frame):
         ysb = ttk.Scrollbar(self, command=self.tree.yview)
         xsb = ttk.Scrollbar(self, orient="horizontal", command=self.tree.xview)
         self.tree.configure(yscrollcommand=lambda *a: self._auto(ysb, *a),
-                            xscrollcommand=lambda *a: self._auto(xsb, *a))
+                            xscrollcommand=lambda *a: xsb.set(*a) if self.drop else self._auto(xsb, *a))
         self.columnconfigure(0, weight=1)
         self.rowconfigure(0, weight=1)
         self.tree.grid(row=0, column=0, sticky="nsew")
@@ -228,6 +302,58 @@ class Table(ttk.Frame):
         self.tree.tag_configure("active", foreground=BLUE)
         if on_select:
             self.tree.bind("<<TreeviewSelect>>", lambda _e: on_select())
+        self.bar_width = ysb.winfo_reqwidth()
+        self.xsb = xsb
+        self.bind("<Configure>", lambda _e: self._fit())
+        self.tip = Tip(self.tree)
+        self.tree.bind("<Motion>", self._explain)
+
+    def _explain(self, event):
+        text = ""
+        if self.tree.identify_region(event.x, event.y) == "heading":
+            key = self.tree.column(self.tree.identify_column(event.x), "id")
+            text = TIPS.get(next(c[1] for c in self.columns if c[0] == key), "")
+        self.tip.show(text)
+
+    def _fit(self):
+        """Show the columns there is room for.
+
+        Depends only on the width of the whole table. Reacting to the scrollbars, which come and go
+        with the columns, could go on forever.
+        """
+        keys, room = list(self.keys), self.winfo_width() - self.bar_width
+        if room <= 1:
+            return
+        for key in self.drop if self.fitted else ():
+            if sum(self.widths[k] for k in keys) <= room:
+                break
+            if key in keys:
+                keys.remove(key)
+        if tuple(keys) != tuple(self.tree.cget("displaycolumns")):
+            self.tree.configure(displaycolumns=keys)
+            for key in keys:
+                self.tree.column(key, width=self.widths[key])
+        self._space_out(keys)
+        if self.drop:
+            if sum(self.widths[k] for k in keys) <= room:
+                self.xsb.grid_remove()
+            else:
+                self.xsb.grid()
+
+    def _space_out(self, keys):
+        """Left-aligned text right after a right-aligned number needs a gap."""
+        anchor = {c[0]: c[3] for c in self.columns}
+        indent = {b: "    " for a, b in zip(keys, keys[1:]) if anchor[a] == "e" and anchor[b] == "w"}
+        if indent != self.indent:
+            self.indent = indent
+            self._draw_headings()
+            for row in self.rows:
+                self.tree.item(row["id"], values=self._values(row))
+
+    def fit(self, on: bool) -> None:
+        """Leave out columns that don't fit, or show all and scroll sideways."""
+        self.fitted = on
+        self._fit()
 
     @staticmethod
     def _auto(sb, first, last):
@@ -244,7 +370,9 @@ class Table(ttk.Frame):
 
     def show_columns(self, keys) -> None:
         """Show only these columns, in this order."""
-        self.tree.configure(displaycolumns=list(keys))
+        self.keys = list(keys)
+        self.tree.configure(displaycolumns=self.keys)
+        self._fit()
         if self.sort_key not in keys:
             self.sort_key = None
 
@@ -275,6 +403,11 @@ class Table(ttk.Frame):
     def _values(self, row):
         return [self.indent.get(c[0], "") + str(row["cells"].get(c[0], "")) for c in self.columns]
 
+    def _draw_headings(self) -> None:
+        for col, heading, *_ in self.columns:
+            arrow = ("  ▼" if self.sort_desc else "  ▲") if col == self.sort_key else ""
+            self.tree.heading(col, text=self.indent.get(col, "") + heading + arrow)
+
     def _draw(self) -> None:
         keep, rows, key = self.selected(), self.rows, self.sort_key
         if key:
@@ -284,9 +417,7 @@ class Table(ttk.Frame):
             known = [r for r in rows if raw(r) is not None]
             known.sort(key=raw, reverse=self.sort_desc)
             rows = known + [r for r in rows if raw(r) is None]
-        for col, heading, *_ in self.columns:
-            arrow = ("  ▼" if self.sort_desc else "  ▲") if col == key else ""
-            self.tree.heading(col, text=self.indent.get(col, "") + heading + arrow)
+        self._draw_headings()
         self.tree.delete(*self.tree.get_children())
         for row in rows:
             self.tree.insert("", "end", iid=row["id"], values=self._values(row),

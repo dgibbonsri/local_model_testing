@@ -475,14 +475,9 @@ class PiPage(SkillLists, ttk.Frame):
         offer(self.update_btn, pi.is_newer(self.latest.get(pi.PI_PACKAGE, ""), self.version or ""), idle)
         offer(self.stop_btn, self.working)
         gap = self.app.px(5)
-        for buttons, place in ((self.top_buttons, {"side": "right", "padx": (0, gap)}),
-                               *((made, {"side": "left", "padx": (0, gap)}) for made in self.offers.values())):
-            wanted = [b for b in buttons if b in offered]
-            if wanted != [b for b in buttons if b.winfo_manager()]:
-                for b in buttons:
-                    b.pack_forget()
-                for b in wanted:
-                    b.pack(**place)
+        ui.show_buttons(self.top_buttons, offered, side="right", padx=(0, gap))
+        for buttons in self.offers.values():
+            ui.show_buttons(buttons, offered, side="left", padx=(0, gap))
         if self.view == "packages":
             self.details.configure(text=f"{package.source}\n{package.about}" if package else "")
         elif self.view == "find":

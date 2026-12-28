@@ -18,18 +18,18 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
 
 from model_testing import catalog, programs, tuning, ui
-from model_testing.html_report import collect_ollama_settings, command_note, fmt_long_input
 from model_testing.autotune_dialog import AutoTuneDialog
 from model_testing.metrics import (
-    best_picks, change_percent, current_smartness, fmt_gpu, fmt_seconds, fmt_size_gb, fmt_spread,
-    gpu_percent, noise_percent, prompt_ids, repeat_noise)
+    best_picks, change_percent, current_smartness, expected_seconds, fmt_gpu, fmt_long_input,
+    fmt_seconds, fmt_size_gb, fmt_spread, gpu_percent, noise_percent, prompt_ids, repeat_noise)
 from model_testing.models_page import ModelsPage
 from model_testing.pi_page import PiPage
 from model_testing.ollama_client import Cancelled, list_models, OllamaError, show_model
-from model_testing.questions import CATEGORIES, PROMPTS
+from model_testing.questions import CATEGORIES, PROMPTS, SMARTNESS_TESTS
 from model_testing.report import (
-    current_html, list_reports, load_report, save_note, benchmark_time, write_reports)
+    benchmark_time, delete_report, list_reports, load_report, save_note, write_reports)
 from model_testing.runner import count_steps, run_model
+from model_testing.server_settings import collect_ollama_settings, command_note, setting_commands
 
 DEFAULT_HOST = "http://localhost:11434"
 ALL_BENCHMARKS, ALL_MODELS = "All benchmarks", "All models"
@@ -104,6 +104,7 @@ class LauncherApp(tk.Tk):
         self.settings_items = {}   # server setting name -> details
 
         self._build_ui()
+        self._restore_options()
         try:
             self.tuning = tuning.load_tuning(self.tuning_path)
         except ValueError as e:
@@ -207,14 +208,6 @@ class LauncherApp(tk.Tk):
         colors = {"info": ui.MUTED, "ok": ui.OK, "warn": ui.WARN, "error": ui.ERR}
         self.status.configure(text=" ".join(text.split())[:220], foreground=colors[kind])
 
-    def _button_row(self, parent, buttons):
-        row = ttk.Frame(parent, style="Plain.TFrame")
-        for text, command, *style in buttons:
-            ttk.Button(row, text=text, command=command,
-                       style=style[0] if style else "TButton").pack(side="left",
-                                                                    padx=(0, self.px(6)))
-        return row
-
     # ---------------- Benchmarks page ----------------
 
     def _build_run(self, page):
@@ -225,58 +218,58 @@ class LauncherApp(tk.Tk):
         self.run_btn = ttk.Button(bar, text="▶  Run benchmark", style="Accent.TButton",
                                   command=self.start_run)
         self.run_btn.pack(side="left")
-        self.stop_btn = ttk.Button(bar, text="Stop", style="Danger.TButton",
-                                   command=self.stop_run, state="disabled")
-        self.stop_btn.pack(side="left", padx=px(8))
+        self.stop_btn = ttk.Button(bar, text="Stop", style="Danger.TButton", command=self.stop_run)
         self.log_btn = ttk.Button(bar, text="Show log", command=self.toggle_log)
         self.log_btn.pack(side="right")
         progress = ttk.Frame(bar, style="Plain.TFrame")
         progress.pack(side="left", fill="x", expand=True, padx=px(10))
         self.progress_label = ttk.Label(progress, text="", style="Muted.TLabel")
         self.progress_label.pack(anchor="w")
-        self.progress = ttk.Progressbar(progress, maximum=1.0)
-        self.progress.pack(fill="x", pady=(px(4), 0))
+        self.progress = ttk.Progressbar(progress, maximum=1.0)  # shown while testing
 
         self.log_card = ui.card(page, "Log", px)
         self.log = ui.text_box(self.log_card, self, height=6, mono=True)
         self.log.outer.pack(fill="both", expand=True)
 
-        options = ui.card(page, "Options", px)
+        options = ui.card(page, px=px)
         options.outer.pack(side="bottom", fill="x", pady=(px(10), 0))
         self.runs_var, self.timeout_var = tk.StringVar(value="3"), tk.StringVar(value="180")
-        self.prompt_var = {}
-        first = ttk.Frame(options, style="Plain.TFrame")
-        first.pack(fill="x")
-        ttk.Label(first, text="Prompts", style="Muted.TLabel").pack(side="left", padx=(0, px(8)))
-        for p in PROMPTS:
-            var = self.prompt_var[p["id"]] = tk.BooleanVar(value=True)
-            var.trace_add("write", lambda *_: self._update_run_summary())
-            ttk.Checkbutton(first, text=p["label"], variable=var).pack(side="left",
-                                                                       padx=(0, px(14)))
-        ttk.Label(first, text="Runs per prompt", style="Muted.TLabel").pack(side="left",
-                                                                            padx=(px(10), px(6)))
-        ttk.Spinbox(first, from_=1, to=20, width=4, textvariable=self.runs_var).pack(side="left")
-        self.runs_var.trace_add("write", lambda *_: self._update_run_summary())
-        ttk.Label(first, text="Timeout (s)", style="Muted.TLabel").pack(side="left",
-                                                                        padx=(px(16), px(6)))
-        ttk.Spinbox(first, from_=10, to=3600, increment=10, width=6,
-                    textvariable=self.timeout_var).pack(side="left")
-        second = ttk.Frame(options, style="Plain.TFrame")
-        second.pack(fill="x", pady=(px(8), 0))
         self.note_var = tk.StringVar()
-        ttk.Entry(second, textvariable=self.note_var, width=18).pack(side="right")
-        ttk.Label(second, text="Note", style="Muted.TLabel").pack(side="right", padx=px(6))
-        self.use_tuning_var = tk.BooleanVar(value=True)
-        self.smartness_var = tk.BooleanVar(value=False)
-        self.long_var = tk.BooleanVar(value=True)
-        self.stop_on_error_var = tk.BooleanVar(value=False)
+        self.use_tuning_var, self.long_var = tk.BooleanVar(value=True), tk.BooleanVar(value=True)
+        self.smartness_var, self.stop_on_error_var = tk.BooleanVar(value=False), tk.BooleanVar(value=False)
         self.verbose_var = tk.BooleanVar(value=True)
-        for text, var in (("My tuning settings", self.use_tuning_var),
-                          ("Long input", self.long_var),
-                          ("Smartness (slow)", self.smartness_var),
-                          ("Stop on error", self.stop_on_error_var),
-                          ("Detailed log", self.verbose_var)):
-            ttk.Checkbutton(second, text=text, variable=var).pack(side="left", padx=(0, px(14)))
+        self.prompt_var = {p["id"]: tk.BooleanVar(value=True) for p in PROMPTS}
+
+        def line(label):
+            row = ttk.Frame(options, style="Plain.TFrame")
+            ttk.Label(row, text=label, style="Muted.TLabel", width=9).pack(side="left")
+            return row
+
+        def ticks(row, *pairs):
+            for text, var in pairs:
+                ttk.Checkbutton(row, text=text, variable=var).pack(side="left", padx=(0, px(14)))
+
+        def number(row, label, var, first, last, step=1):
+            ttk.Spinbox(row, from_=first, to=last, increment=step, width=5, textvariable=var).pack(side="left")
+            ttk.Label(row, text=label, style="Muted.TLabel").pack(side="left", padx=(px(6), px(16)))
+        first = line("Test")
+        first.pack(fill="x")
+        ticks(first, *((p["label"], self.prompt_var[p["id"]]) for p in PROMPTS),
+              ("Long input", self.long_var), ("Smartness (slow)", self.smartness_var))
+        second = line("Run")
+        second.pack(fill="x", pady=(px(8), 0))
+        number(second, "times each", self.runs_var, 1, 20)
+        ticks(second, ("With my tuning settings", self.use_tuning_var))
+        ttk.Label(second, text="Note", style="Muted.TLabel").pack(side="left", padx=(px(4), px(6)))
+        self.more_options_btn = ttk.Button(second, text="More options", command=self.toggle_options)
+        self.more_options_btn.pack(side="right")
+        ttk.Entry(second, textvariable=self.note_var).pack(side="left", fill="x", expand=True, padx=(0, px(12)))
+        self.more_options = line("")
+        number(self.more_options, "seconds at most per reply", self.timeout_var, 10, 3600, 10)
+        ticks(self.more_options, ("Stop at the first error", self.stop_on_error_var),
+              ("Detailed log", self.verbose_var))
+        for var in (*self.prompt_var.values(), self.runs_var):
+            var.trace_add("write", lambda *_: self._update_run_summary())
         for var in (self.use_tuning_var, self.smartness_var, self.long_var):
             var.trace_add("write", lambda *_: self._draw_models())
 
@@ -287,15 +280,15 @@ class LauncherApp(tk.Tk):
         ttk.Label(top, text="Models to test", style="Head.TLabel").pack(side="left")
         self.run_summary = ttk.Label(top, text="", style="Muted.TLabel")
         self.run_summary.pack(side="left", padx=px(12))
-        ttk.Button(top, text="None", command=lambda: self.include_all(False)).pack(side="right")
-        ttk.Button(top, text="All", command=lambda: self.include_all(True)).pack(
-            side="right", padx=px(6))
+        self.pick_buttons = [ttk.Button(top, text=text, command=lambda w=which: self.include(w))
+                             for text, which in (("None", "none"), ("All", "all"), ("Only untested", "untested"))]
         self.model_table = ui.Table(models, [
-            ("on", "", 40, "center", False), ("name", "Model", 170, "w", True),
-            ("good", "Good for", 125, "w", False), ("can", "Can do", 200, "w", False),
-            ("fits", "Runs on", 90, "w", False), ("settings", "Settings", 150, "w", True),
-            ("last", "Last tok/s", 80, "e", False), ("status", "Status", 130, "w", True),
-            ("size", "Size (GB)", 75, "e", False), ("params", "Params", 65, "e", False)], px)
+            ("on", "", 36, "center", False), ("name", "Model", 165, "w", True),
+            ("good", "Good for", 115, "w", False), ("can", "Can do", 190, "w", False),
+            ("fits", "Runs on", 85, "w", False), ("settings", "Settings", 150, "w", True),
+            ("last", "Last tok/s", 75, "e", False), ("status", "Status", 150, "w", True),
+            ("size", "Size (GB)", 75, "e", False), ("params", "Params", 65, "e", False)], px,
+            drop=("params", "size", "fits", "can"))
         self.model_table.pack(fill="both", expand=True)
         tree = self.model_table.tree
         tree.bind("<ButtonRelease-1>", self._click_model)
@@ -310,6 +303,32 @@ class LauncherApp(tk.Tk):
                                      before=self.model_table.master.master)
             self.log_btn.configure(text="Hide log")
 
+    def toggle_options(self):
+        shown = bool(self.more_options.winfo_manager())
+        if shown:
+            self.more_options.pack_forget()
+        else:
+            self.more_options.pack(fill="x", pady=(self.px(8), 0))
+        self.more_options_btn.configure(text="More options" if shown else "Fewer options")
+
+    def _option_vars(self) -> dict:
+        return {"runs": self.runs_var, "timeout": self.timeout_var, "tuning": self.use_tuning_var,
+                "long_input": self.long_var, "smartness": self.smartness_var,
+                "stop_on_error": self.stop_on_error_var, "verbose": self.verbose_var,
+                **{f"prompt {name}": var for name, var in self.prompt_var.items()}}
+
+    def _restore_options(self):
+        """Start with the choices of the last benchmark."""
+        saved = self.models_page.settings.get("benchmark")
+        if not isinstance(saved, dict):
+            return
+        for name, var in self._option_vars().items():
+            value = saved.get(name)
+            if isinstance(value, bool) if isinstance(var, tk.BooleanVar) else str(value).isdigit():
+                var.set(value)
+        skipped = saved.get("skipped")
+        self.included = {str(name): False for name in skipped} if isinstance(skipped, list) else {}
+
     def _click_model(self, event):
         tree = self.model_table.tree
         if tree.identify_region(event.x, event.y) == "cell":
@@ -320,9 +339,10 @@ class LauncherApp(tk.Tk):
             self.included[name] = not self.included.get(name, True)
             self._draw_models()
 
-    def include_all(self, on: bool):
+    def include(self, which: str):
         if not self.running:
-            self.included = {m.name: on for m in self.models}
+            tested = self._latest_speeds() if which == "untested" else {}
+            self.included = {m.name: which != "none" and m.name not in tested for m in self.models}
             self._draw_models()
 
     @staticmethod
@@ -369,12 +389,45 @@ class LauncherApp(tk.Tk):
             runs = max(1, int(self.runs_var.get()))
         except ValueError:
             runs = 1
-        total = len(chosen) * count_steps(prompts, runs, self.smartness_var.get(),
-                                          self.long_var.get())
         self.run_summary.configure(text=f"{len(chosen)} of {len(self.models)} selected")
-        self.progress_label.configure(
-            text=f"Ready: {len(chosen)} models, {total} requests" if chosen and prompts
-            else "Pick at least one model and one prompt")
+        tested = self._latest_speeds()
+        untested = [m for m in self.models if m.name not in tested]
+        ui.show_buttons(self.pick_buttons, {
+            button for button, useful in zip(self.pick_buttons, (
+                chosen, len(chosen) < len(self.models), untested and chosen != untested)) if useful},
+            side="right", padx=(self.px(6), 0))
+        self.progress_label.configure(text=self._expected(chosen, prompts, runs) if chosen and prompts
+                                      else "Pick at least one model and one of the first three tests")
+
+    def _expected(self, chosen, prompts, runs) -> str:
+        """What a benchmark will do and roughly how long it takes, from the newest earlier runs."""
+        known = {}
+        for report in self.reports.values():  # newest first
+            for s in report["summaries"]:
+                known[s["model"]] = known.get(s["model"]) or expected_seconds(
+                    s, prompts, runs, len(SMARTNESS_TESTS) if self.smartness_var.get() else 0, self.long_var.get())
+        times = [known.get(m.name) for m in chosen]
+        found = [t for t in times if t]
+        text = f"{len(chosen)} model{'' if len(chosen) == 1 else 's'}"
+        if found:
+            text += f", about {fmt_duration(sum(found))}"
+            if len(found) < len(times):
+                text += f" plus {len(times) - len(found)} not timed before"
+        else:
+            total = len(chosen) * count_steps(prompts, runs, self.smartness_var.get(), self.long_var.get())
+            text += f", {total} requests"
+        return text
+
+    def _show_progress(self, on: bool):
+        """Swap Run for Stop and a progress bar while testing."""
+        ui.show_buttons([self.run_btn, self.stop_btn], {self.stop_btn if on else self.run_btn}, side="left",
+                        before=self.progress_label.master)
+        self.stop_btn.configure(state="normal")
+        if on:
+            self.progress.configure(value=0)
+            self.progress.pack(fill="x", pady=(self.px(4), 0))
+        else:
+            self.progress.pack_forget()
 
     # ---------------- Results page ----------------
 
@@ -383,18 +436,18 @@ class LauncherApp(tk.Tk):
         top = ttk.Frame(page)
         top.pack(fill="x", pady=(0, px(10)))
         ttk.Label(top, text="Benchmark", style="BgMuted.TLabel").pack(side="left", padx=(0, px(8)))
-        self.report_picker = ttk.Combobox(top, state="readonly", width=44)
+        self.report_picker = ttk.Combobox(top, state="readonly", width=46)
         self.report_picker.pack(side="left")
         self.report_picker.bind("<<ComboboxSelected>>", lambda _e: self._pick_benchmark())
         ttk.Label(top, text="Model", style="BgMuted.TLabel").pack(side="left", padx=px(8))
         self.model_picker = ttk.Combobox(top, state="readonly", width=20)
         self.model_picker.pack(side="left")
         self.model_picker.bind("<<ComboboxSelected>>", lambda _e: self._pick_model())
-        self.html_btn = ttk.Button(top, text="Open HTML report", style="Accent.TButton",
-                                   command=self.open_report)
-        self.html_btn.pack(side="right")
-        self.folder_btn = ttk.Button(top, text="Open folder", command=self.open_folder)
-        self.folder_btn.pack(side="right", padx=px(8))
+        self.results_menu = ui.menu(self, (
+            ("Copy details", self.copy_details), ("Open data folder", self.open_folder),
+            ("Show all columns", self.toggle_columns), ("Delete this benchmark…", self.delete_benchmark)))
+        self.results_more = ttk.Button(top, text="More  ▾", command=self.open_results_menu)
+        self.results_more.pack(side="right")
 
         picks = ttk.Frame(page)
         picks.pack(fill="x", pady=(0, px(10)))
@@ -408,7 +461,10 @@ class LauncherApp(tk.Tk):
                       ("Muted.TLabel", "Head.TLabel", "Muted.TLabel")]
             for label in labels:
                 label.pack(anchor="w")
-            labels[2].configure(font=self.fonts["small"], wraplength=px(215))
+            labels[2].configure(font=self.fonts["small"])
+            ui.wrap(labels[2], box)
+            for widget in (box.outer, box, *labels):
+                widget.bind("<Button-1>", lambda _e, i=i: self._pick_card(i))
             self.pick_labels.append(labels)
 
         panes = ttk.Panedwindow(page, orient="vertical")
@@ -417,19 +473,21 @@ class LauncherApp(tk.Tk):
         self.board_title = ttk.Label(board, style="Head.TLabel")
         self.board_title.pack(anchor="w", pady=(0, px(6)))
         self.board = ui.Table(board, [
-            ("model", "Model", 170, "w", True), ("when", "Tested", 120, "w", False),
-            ("settings", "Settings", 165, "w", False),
-            ("speed", "Tok/s", 60, "e", False), ("bar", "", 100, "w", False),
-            ("change", "Change", 70, "e", False), ("smart", "Smartness", 85, "e", False),
-            ("sanity", "Sanity", 65, "e", False), ("size", "Size (GB)", 85, "e", False),
-            ("warmup", "Warmup (s)", 95, "e", False), ("released", "Released", 110, "w", False),
-            ("country", "Country", 100, "w", False), ("gpu", "On GPU", 70, "e", False),
-            ("long", "Long input (s)", 105, "e", False), ("note", "Note", 170, "w", False),
-            ("server", "Server settings", 270, "w", False),
-            ("good", "Good for", 125, "w", False), ("can", "Can do", 200, "w", False)],
-            px, height=7, on_select=self._show_result)
+            ("model", "Model", 150, "w", True), ("when", "Tested", 118, "w", False),
+            ("settings", "Settings", 150, "w", False),
+            ("speed", "Tok/s", 55, "e", False), ("bar", "", 90, "w", False),
+            ("change", "Change", 65, "e", False), ("smart", "Smartness", 80, "e", False),
+            ("sanity", "Sanity", 60, "e", False), ("size", "Size (GB)", 75, "e", False),
+            ("warmup", "Warmup (s)", 85, "e", False), ("released", "Released", 95, "w", False),
+            ("country", "Country", 95, "w", False), ("gpu", "On GPU", 62, "e", False),
+            ("long", "Long input (s)", 92, "e", False), ("note", "Note", 150, "w", False),
+            ("server", "Server settings", 260, "w", False),
+            ("good", "Good for", 115, "w", False), ("can", "Can do", 190, "w", False)],
+            px, height=7, on_select=self._show_result,
+            drop=("server", "warmup", "sanity", "released", "country", "size", "note", "bar", "can", "gpu"))
         # Packed before the table so a small window shrinks the table, not the note.
-        self.board_note = ttk.Label(board, style="Muted.TLabel", font=self.fonts["small"])
+        self.board_note = ttk.Label(board, style="Muted.TLabel", font=self.fonts["small"], justify="left")
+        ui.wrap(self.board_note, board)
         self.board_note.pack(side="bottom", anchor="w", pady=(px(6), 0))
         self.board.pack(fill="both", expand=True)
         detail = ui.card(panes, px=px)
@@ -487,6 +545,13 @@ class LauncherApp(tk.Tk):
         for labels, p in zip(self.pick_labels, picks):
             for label, text in zip(labels, (p["job"], p["model"] or "—", p["why"])):
                 label.configure(text=text)
+
+    def _pick_card(self, number: int):
+        """Show the runs of the model a card names."""
+        model = self.pick_labels[number][1].cget("text")
+        if model in self.model_picker["values"]:
+            self.model_picker.set(model)
+            self._pick_model()
 
     def _draw_chart(self):
         """Every benchmark's speeds, for runs with the same prompts as the selected one."""
@@ -577,15 +642,13 @@ class LauncherApp(tk.Tk):
             self.board_title.configure(text="Leaderboard")
             columns = ("model", "settings", "speed", "bar", "change", "smart", "gpu", "long",
                        "good", "can", "sanity", "size", "warmup", "released", "country")
-            note = ("Click a heading to sort. Change compares with the model's last earlier run "
-                    "with the same prompts; ≈ means it could be chance.")
+            note = "Click a heading to sort, or point at it to see what it means. Select a row for everything about it."
         else:
             self.board_title.configure(text="All runs" if model == ALL_MODELS
                                        else f"All runs of {model}")
             columns = ("model", "when", "settings", "speed", "bar", "change", "smart", "gpu", "long",
                        "good", "can", "note", "server")
-            note = ("Newest run of each model first. Change compares with the run before it with "
-                    "the same prompts; ≈ means it could be chance. Green = its fastest run.")
+            note = "Newest run of each model first. Green = its fastest run. Point at a heading to see what it means."
             shown.sort(key=lambda run: run[1]["model"].lower())  # keeps newest first per model
         self.board.show_columns(columns)
         self.board_note.configure(text=note)
@@ -640,8 +703,7 @@ class LauncherApp(tk.Tk):
         path, s = self.board_runs.get(self.board.selected()) or (None, None)
         self.report = self.reports.get(path)
         state = "normal" if s else "disabled"
-        self.html_btn.configure(state=state)
-        self.folder_btn.configure(state=state)
+        self.results_more.configure(state=state)
         self.note_btn.configure(state=state)
         self._draw_chart()
         if not s:
@@ -650,8 +712,15 @@ class LauncherApp(tk.Tk):
         name, ctx = s["model"], s["context_length"]
         speed, compared = s["overall_median_tokens_per_sec"], self._change(path, s)
         facts = [s["developer"], s["country"], s["parameter_size"], s["quantization"],
-                 f"{ctx:,} token context" if isinstance(ctx, int) else None]
-        parts = [(f"{name}   {benchmark_time(path):%Y-%m-%d %H:%M}\n", "head"), (" · ".join(f for f in facts if f) + "\n\n", "muted")]
+                 f"{fmt_size_gb(s['size_bytes'])} GB" if s["size_bytes"] else None,
+                 f"{ctx:,} token context" if isinstance(ctx, int) else None,
+                 f"released {s['release_date']}" if s["release_date"] else None]
+        uses = [text for text in (catalog.good_for(name), catalog.can_do(name, s["capabilities"])) if text != "—"]
+        parts = [(f"{name}   {benchmark_time(path):%Y-%m-%d %H:%M}\n", "head"), (" · ".join(f for f in facts if f) + "\n", "muted"),
+                 ("Good for and can do: " + "; ".join(uses) + "\n" if uses else "", "muted")]
+        if self.report["note"]:
+            parts.append((f"Note: {self.report['note']}\n", None))
+        parts.append(("\n", None))
         if s["error"]:
             parts.append((s["error"].strip() + "\n\n", "error"))
         if s["prompts"]:
@@ -678,14 +747,18 @@ class LauncherApp(tk.Tk):
                 f"{CATEGORIES.get(c, c).lower()} {v:.0f}%"
                 for c, v in s["smartness_categories"].items()) + "\n", None))
             if s["smartness_failed"]:
-                parts.append(("Failed questions: " + "; ".join(
-                    f"{t['id']} ({t['reason']})" for t in s["smartness_failed"]) + "\n", "muted"))
+                parts.append(("Failed questions:\n", "muted"))
+                for t in s["smartness_failed"]:
+                    reply = " ".join((t.get("response") or "nothing").split())[-160:]
+                    parts.append((f"  {t['id']}: {t['reason']}. It answered: {reply}\n", "muted"))
         elif s["smartness_accuracy"] is not None:
             parts.append((f"Smartness: {s['smartness_accuracy']:.0f}% on the old questions, not "
                           "comparable with new scores\n", "muted"))
         used = tuning.describe(s["tuning"])
         memory = s["memory"]
         server = tuning.describe_server(self.report["server_settings"])
+        if s["warmup_ms"]:
+            parts.append((f"Loading the model took {fmt_seconds(s['warmup_ms'])} s\n", None))
         parts += [("\nSettings used: ", "muted"), (used + "\n", None),
                   ("Server settings: ", "muted"), (server + "\n", None)]
         if memory:
@@ -710,13 +783,38 @@ class LauncherApp(tk.Tk):
                       (s["recommended"]["reason"], "muted")]
         ui.set_text(self.detail, parts)
 
-    def open_report(self):
-        if not self.report:
+    def open_results_menu(self):
+        button = self.results_more
+        self.results_menu.entryconfigure(2, label="Fit columns to the window" if not self.board.fitted
+                                         else "Show all columns")
+        self.results_menu.entryconfigure(3, state="disabled" if self.running else "normal")
+        self.results_menu.tk_popup(button.winfo_rootx(), button.winfo_rooty() + button.winfo_height())
+
+    def toggle_columns(self):
+        self.board.fit(not self.board.fitted)
+
+    def copy_details(self):
+        self.clipboard_clear()
+        self.clipboard_append(self.detail.get("1.0", "end").strip())
+        self.notify("Copied the details of the selected run.", "ok")
+
+    def delete_benchmark(self):
+        if not self.report or self.running:
+            return
+        path, count = self.report["dir"], len(self.report["summaries"])
+        if not messagebox.askyesno(
+                "Delete benchmark", f"Delete the benchmark of {benchmark_time(path):%Y-%m-%d %H:%M} with its results for "
+                f"{count} model{'' if count == 1 else 's'}?\n\nThis can't be undone.", icon="warning", default="no",
+                parent=self):
             return
         try:
-            open_path(current_html(self.report["dir"]))
-        except UNREADABLE as e:
-            self.notify(f"Could not open the report. {e}", "error")
+            delete_report(path)
+        except OSError as e:
+            self.notify(f"Could not delete it. {e}", "error")
+            return
+        self.reload_reports()
+        self._refresh_tuning()
+        self.notify("Deleted the benchmark.", "ok")
 
     def open_folder(self):
         if self.report:
@@ -738,7 +836,7 @@ class LauncherApp(tk.Tk):
         holder.columnconfigure(0, weight=1)
         for key, label, build in (("models", "Per model", self._build_model_tuning),
                                   ("server", "Server settings", self._build_server),
-                                  ("help", "How to set these", self._build_help)):
+                                  ("help", "Help", self._build_help)):
             btn = ttk.Button(tabs, text=label, command=lambda k=key: self.show_tuning(k))
             btn.pack(side="left", padx=(0, px(4)))
             view = ttk.Frame(holder)
@@ -760,11 +858,15 @@ class LauncherApp(tk.Tk):
         edit.outer.pack(side="bottom", fill="x", pady=(px(10), 0))
         self.edit_title = ttk.Label(edit, text="", style="Head.TLabel")
         self.edit_title.grid(row=0, column=0, columnspan=3, sticky="w")
-        self.edit_reason = ttk.Label(edit, text="", style="Muted.TLabel", wraplength=px(900))
+        self.edit_reason = ttk.Label(edit, text="", style="Muted.TLabel", justify="left")
+        ui.wrap(self.edit_reason, edit)
         self.edit_reason.grid(row=1, column=0, columnspan=3, sticky="w", pady=(px(2), px(8)))
-        self.tuning_vars, self.tuning_hints = {}, {}
+        self.tuning_vars, self.tuning_hints, self.tuning_buttons = {}, {}, []
+        self.edited = None  # model whose settings the fields hold
+        self.typed_from = {}  # what they held before anything was typed
         for row, (key, label, _lo, _hi, effect) in enumerate(tuning.OPTIONS, start=2):
             var = self.tuning_vars[key] = tk.StringVar()
+            var.trace_add("write", lambda *_: self._draw_tuning_buttons())
             ttk.Label(edit, text=label, style="Card.TLabel").grid(row=row, column=0, sticky="w")
             field = ttk.Entry(edit, textvariable=var, width=10)
             field.grid(row=row, column=1, padx=px(12), pady=px(4))
@@ -774,27 +876,25 @@ class LauncherApp(tk.Tk):
             ttk.Label(about, text=effect, style="Muted.TLabel", font=self.fonts["small"]).pack(anchor="w")
             hint = self.tuning_hints[key] = ttk.Label(about, style="Card.TLabel", font=self.fonts["small"])
             hint.pack(anchor="w")
-        self._button_row(edit, [
-            ("Apply", self.apply_tuning, "Accent.TButton"),
-            ("Auto-tune…", self.open_autotune),
-            ("Use recommended", self.use_recommended),
-            ("Reset to default", self.reset_tuning),
-            ("Save as Ollama model…", self.save_tuned_model),
-        ]).grid(row=9, column=0, columnspan=3, sticky="w", pady=(px(10), 0))
+        row = ttk.Frame(edit, style="Plain.TFrame")
+        row.grid(row=9, column=0, columnspan=3, sticky="w", pady=(px(10), 0))
+        self.tuning_buttons = [ttk.Button(row, text=text, command=command, style=style) for text, command, style in (
+            ("Save", self.apply_tuning, "Accent.TButton"), ("Auto-tune…", self.open_autotune, "TButton"),
+            ("Use recommended", self.use_recommended, "TButton"), ("Reset to default", self.reset_tuning, "TButton"),
+            ("Save as Ollama model…", self.save_tuned_model, "TButton"))]
 
         table = ui.card(view, px=px)
         table.outer.pack(fill="both", expand=True)
         top = ttk.Frame(table, style="Plain.TFrame")
         top.pack(fill="x", pady=(0, px(6)))
         ttk.Label(top, text="Settings per model", style="Head.TLabel").pack(side="left")
-        ttk.Button(top, text="Use recommended for all",
-                   command=self.use_recommended_all).pack(side="right")
+        self.recommend_all_btn = ttk.Button(top, text="Use recommended for all", command=self.use_recommended_all)
         self.tuning_table = ui.Table(table, [
-            ("name", "Model", 170, "w", True),
-            ("good", "Good for", 125, "w", False), ("can", "Can do", 200, "w", False),
-            ("mine", "Your settings", 180, "w", True), ("rec", "Recommended", 180, "w", True),
-            ("basis", "Based on", 140, "w", False), ("match", "", 120, "w", False)],
-            px, height=5, on_select=self._show_tuning)
+            ("name", "Model", 165, "w", True),
+            ("good", "Good for", 115, "w", False), ("can", "Can do", 190, "w", False),
+            ("mine", "Your settings", 160, "w", True), ("rec", "Recommended", 160, "w", True),
+            ("basis", "Based on", 145, "w", False)],
+            px, height=5, on_select=self._show_tuning, drop=("can",))
         self.tuning_table.pack(fill="both", expand=True)
 
     def _build_server(self, view):
@@ -803,16 +903,26 @@ class LauncherApp(tk.Tk):
         detail.outer.pack(side="bottom", fill="x", pady=(px(10), 0))
         self.server_title = ttk.Label(detail, text="", style="Head.TLabel")
         self.server_title.pack(anchor="w")
-        self.server_effect = ttk.Label(detail, style="Muted.TLabel", wraplength=px(1000))
+        self.server_effect = ttk.Label(detail, style="Muted.TLabel", justify="left")
+        ui.wrap(self.server_effect, detail)
         self.server_effect.pack(anchor="w", pady=(px(2), px(8)))
+        row = ttk.Frame(detail, style="Plain.TFrame")
+        row.pack(fill="x", pady=(0, px(8)))
+        ttk.Label(row, text="New value", style="Card.TLabel").pack(side="left", padx=(0, px(8)))
+        self.server_value = tk.StringVar()
+        self.server_value.trace_add("write", lambda *_: self._draw_commands())
+        self.server_entry = ttk.Entry(row, textvariable=self.server_value, width=12)
+        self.server_entry.pack(side="left")
+        self.server_commands = ()
         self.server_cmd = ui.text_box(detail, self, height=4, mono=True)
         self.server_cmd.outer.pack(fill="x")
-        self.server_buttons = self._button_row(detail, [
-            ("Copy command", lambda: self._copy_setting(0), "Accent.TButton"),
-            ("Copy undo command", lambda: self._copy_setting(1))])
-        self.server_buttons.pack(anchor="w", pady=(px(8), 0))
-        self.server_note = ttk.Label(detail, style="Muted.TLabel", font=self.fonts["small"],
-                                     wraplength=px(1000))
+        row = ttk.Frame(detail, style="Plain.TFrame")
+        row.pack(anchor="w", pady=(px(8), 0))
+        self.server_buttons = [
+            ttk.Button(row, text="Copy command", style="Accent.TButton", command=lambda: self._copy_setting(0)),
+            ttk.Button(row, text="Copy undo command", command=lambda: self._copy_setting(1))]
+        self.server_note = ttk.Label(detail, style="Muted.TLabel", font=self.fonts["small"], justify="left")
+        ui.wrap(self.server_note, detail)
         self.server_note.pack(anchor="w", pady=(px(8), 0))
         table = ui.card(view, "Ollama server settings (apply to every model)", px)
         table.outer.pack(fill="both", expand=True)
@@ -832,8 +942,7 @@ class LauncherApp(tk.Tk):
 
     def load_server_settings(self):
         self.settings_items = {i["name"]: i for i in collect_ollama_settings()}
-        self.server_note.configure(text=f"Paste the command into a terminal. {command_note()} "
-                                        "The value is an example; edit it if you want another.")
+        self.server_note.configure(text=f"Paste the command into a terminal. {command_note()}")
         self.server_table.set_rows(
             {"id": name, "sort": {}, "tags": () if i["value"] else ("muted",),
              "cells": {"name": name, "value": i["value"] or "default", "effect": i["effect"]}}
@@ -845,17 +954,32 @@ class LauncherApp(tk.Tk):
             return
         self.server_title.configure(text=item["name"])
         self.server_effect.configure(text=item["effect"])
-        commands = item["commands"]
-        ui.set_text(self.server_cmd, [(commands[0], None) if commands
-                                      else ("Set this in Ollama's own configuration.", "muted")])
-        for btn in self.server_buttons.winfo_children():
-            btn.configure(state="normal" if commands else "disabled")
+        self.server_entry.configure(state="normal" if item["example"] else "disabled")
+        self.server_value.set(item["value"] or item["example"] or "")
+        self._draw_commands()
+
+    def _draw_commands(self):
+        """The commands that set the typed value, and undo it."""
+        item, self.server_commands = self.settings_items.get(self.server_table.selected()), ()
+        if not item:
+            return
+        text, tag = "Set this in Ollama's own configuration.", "muted"
+        if item["example"]:
+            try:
+                self.server_commands = setting_commands(item["name"], self.server_value.get().strip(), item["system"])
+                text, tag = self.server_commands[0], None
+            except ValueError as e:
+                text = str(e)
+        ui.set_text(self.server_cmd, [(text, tag)])
+        copy, undo = self.server_buttons
+        ui.show_buttons(self.server_buttons, {button for button, useful in (
+            (copy, self.server_commands), (undo, self.server_commands and item["value"])) if useful},
+            side="left", padx=(0, self.px(6)))
 
     def _copy_setting(self, which: int):
-        item = self.settings_items.get(self.server_table.selected())
-        if item and item["commands"]:
+        if self.server_commands:
             self.clipboard_clear()
-            self.clipboard_append(item["commands"][which])
+            self.clipboard_append(self.server_commands[which])
             self.notify("Copied. Paste it into a terminal while this app is open.", "ok")
 
     def _refresh_tuning(self):
@@ -872,13 +996,16 @@ class LauncherApp(tk.Tk):
             mine, advice = self.tuning.get(m.name) or {}, self.recommended[m.name]
             rec = advice.options
             rows.append({"id": m.name, "sort": {}, "cells": {
-                "name": m.name, "mine": tuning.describe(mine), "rec": tuning.describe(rec),
+                "name": m.name, "mine": tuning.describe(mine),
+                "rec": "✓ same" if rec and mine == rec else tuning.describe(rec) if rec else "—",
                 "basis": (f"Measured, {advice.speed:.1f} tok/s" if advice.speed
                           else "Estimate" if rec else "—"),
-                "match": "✓ as recommended" if rec and mine == rec else "",
                 "good": catalog.good_for(m.name),
                 "can": catalog.can_do(m.name, m.capabilities)}})
         self.tuning_table.set_rows(rows)
+        differs = any(rec.options and rec.options != (self.tuning.get(name) or {})
+                      for name, rec in self.recommended.items())
+        ui.show_buttons([self.recommend_all_btn], {self.recommend_all_btn} if differs else (), side="right")
         self.models_page.refresh()
         self.pi_page.refresh()
         self._draw_picks()
@@ -886,13 +1013,34 @@ class LauncherApp(tk.Tk):
 
     def _show_tuning(self):
         name = self.tuning_table.selected()
-        for key, var in self.tuning_vars.items():
-            var.set(self.tuning.get(name, {}).get(key, ""))
+        if name != self.edited or not self._unsaved():  # a redrawn list must not undo what is being typed
+            self.edited = name
+            for key, var in self.tuning_vars.items():
+                var.set(self.tuning.get(name, {}).get(key, ""))
+            self.typed_from = self._typed()
         rec = self.recommended.get(name, NO_RECOMMENDATION)
         self.edit_title.configure(text=name or "No models found")
         self.edit_reason.configure(
             text=f"Recommended: {tuning.describe(rec.options)}. {rec.reason}" if name else "")
+        self._draw_tuning_buttons()
         self._show_hints()
+
+    def _typed(self) -> dict:
+        return {key: var.get().strip() for key, var in self.tuning_vars.items()}
+
+    def _unsaved(self) -> bool:
+        return self._typed() != self.typed_from
+
+    def _draw_tuning_buttons(self):
+        """Show what can be done with the selected model."""
+        if not self.tuning_buttons:
+            return
+        name = self.edited
+        mine, rec = self.tuning.get(name) or {}, self.recommended.get(name, NO_RECOMMENDATION).options
+        useful = (self._unsaved(), tuning.is_local(self.host), rec and (rec != mine or self._unsaved()),
+                  mine or any(self._typed().values()), any(self._typed().values()))
+        ui.show_buttons(self.tuning_buttons, {b for b, on in zip(self.tuning_buttons, useful) if on and name},
+                        side="left", padx=(0, self.px(6)))
 
     def _show_hints(self):
         """Explain blank fields for the selected model; Ollama is asked once per model."""
@@ -926,6 +1074,8 @@ class LauncherApp(tk.Tk):
             self.notify(f"Could not save settings. {e}", "error")
             return
         self.tuning = updated
+        if self.edited in changes:
+            self.edited = None  # fill the fields again
         self._refresh_tuning()
         self.notify(message, "ok")
 
@@ -1078,7 +1228,11 @@ class LauncherApp(tk.Tk):
             "stop_on_error": self.stop_on_error_var.get(),
             "tuning": dict(self.tuning) if self.use_tuning_var.get() else {},
         }
+        self.models_page._save_setting("benchmark", {
+            **{name: var.get() for name, var in self._option_vars().items()},
+            "skipped": [name for name, on in self.included.items() if not on]})
         self.set_running(True)
+        self._show_progress(True)
         self.refresh_id += 1  # ignore any model list still on its way
         self.stop_event.clear()
         self.steps_per_model = count_steps(prompts, runs, params["smartness"],
@@ -1087,7 +1241,6 @@ class LauncherApp(tk.Tk):
         self.current = (0, "")
         self.steps_done = 0
         self.started = time.monotonic()
-        self.stop_btn.configure(state="normal")
         ui.set_text(self.log, [])
         self.live = {m.name: "Waiting" for m in chosen}
         self._draw_models()
@@ -1174,14 +1327,14 @@ class LauncherApp(tk.Tk):
             log(f"\nSaved: {report['dir']}")
             put(("finished", (report["dir"], stopped, None)))
         except Exception as e:
-            log(f"\nCould not write the report: {e}")
+            log(f"\nCould not save the results: {e}")
             put(("finished", (None, stopped, str(e))))
 
     def _on_finished(self, payload):
         folder, stopped, error = payload
         self.set_running(False)
+        self._show_progress(False)
         self.note_var.set("")
-        self.stop_btn.configure(state="disabled")
         for name, status in self.live.items():
             if status in ("Waiting", "Testing…"):
                 self.live[name] = "Not tested"
@@ -1192,10 +1345,9 @@ class LauncherApp(tk.Tk):
             if folder in self.reports:
                 self.board.select(f"{folder}|{self.reports[folder]['summaries'][0]['model']}")
         self._refresh_tuning()
-        self.progress.configure(value=0 if stopped or error else 1)
         took = fmt_duration(time.monotonic() - self.started)
         if error:
-            self.notify(f"The benchmark ran, but the report could not be saved. {error}", "error")
+            self.notify(f"The benchmark ran, but the results could not be saved. {error}", "error")
         elif stopped:
             self.notify("Benchmark stopped. Finished models were saved." if folder
                         else "Benchmark stopped before any model finished; nothing was saved.", "warn")

@@ -14,13 +14,14 @@ without internet, and manages the Pi coding agent.
 `./launch.sh` on Linux/macOS. It has five pages:
 
 - **Benchmarks** - tick the models and prompts to test, then Run benchmark. Shows progress, a
-  rough time estimate and an optional log. Stop ends a benchmark early and saves the
-  models that finished.
+  time estimate from earlier runs and an optional log. Stop ends a benchmark early and saves the
+  models that finished. Your choices are remembered for next time.
 - **Results** - every run from every saved benchmark in one sortable table, with the
   settings used and the change since the model's previous comparable run. Pick a
-  model to compare only its runs, or a benchmark to see its leaderboard. The HTML report
-  opens for the selected row's benchmark. Cards at the top name the best model for quick
-  chat, coding, best answers and long documents. "Speed over time" charts a model
+  model to compare only its runs, or a benchmark to see its leaderboard. Point at a heading
+  to see what it means, and select a row for everything about that run. In a small window some columns
+  are left out; **More** shows them all, copies the details, or deletes a benchmark. Cards at the top name the best model for quick
+  chat, coding, best answers and long documents; click one to see its runs. "Speed over time" charts a model
   across benchmarks, and "Edit note" labels a benchmark with what you changed. In the Change
   column, ≈ means the difference is within normal variation and may be chance.
 - **Tuning** - settings per model with recommendations, plus copyable commands for
@@ -60,13 +61,8 @@ python -m model_testing --verbose
 `results/<timestamp>/` containing:
 - `results.json` — full machine-readable data, including the Ollama server settings
   in use when Ollama runs on this computer, and your note
-- `report.html` — self-contained, view-in-any-browser report:
-  - leaderboard sorted by overall median tok/s (relative-speed bars)
-  - hover any column header or setting name for its definition
-  - recommended settings per model, next to the ones used
-  - "Ollama server settings" section: values read from the Ollama service (or the
-    current environment), with how to change each on this system
-  - per-model detail cards with per-prompt medians and context-length handling
+Everything in it is shown on the **Results** page. Older versions also wrote a `report.html`; it is no
+longer used, and is deleted together with its benchmark.
 
 ## Tuning
 The app's **Tuning** page sets context size (`num_ctx`), GPU layers (`num_gpu`) and
@@ -108,7 +104,7 @@ be saved this way, not `hf.co/...` ones.
 The recommended list is part of the app, so it works offline but does not update itself.
 It lives in `model_testing/catalog.py`.
 
-"Models for" lists the best models, about 25, for this computer, for a typical laptop (4 GB
+"For" lists the best models, about 25, for this computer, for a typical laptop (4 GB
 GPU), mid-range (16 GB) or high-end (32 GB, such as an RTX 5090) computer, or all 50. Use it
 to choose what to download for another computer. "Hide Chinese models" also hides models that another country's company made from a Chinese
 one, such as Bonsai 2 (USA, made from Qwen). These show both countries.

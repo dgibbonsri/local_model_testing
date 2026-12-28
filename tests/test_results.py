@@ -6,11 +6,11 @@ import unittest
 from unittest import mock
 
 from model_testing import metrics, report
-from model_testing.html_report import _setting_commands, _tuned_model_command, SYSTEMS
 from model_testing.metrics import aggregate_model
 from model_testing.ollama_client import (
     Cancelled, delete_model, download_size, full_name, list_models, MODEL_NAME, OllamaError, pull_model)
 from model_testing.runner import count_steps, run_model
+from model_testing.server_settings import setting_commands, SYSTEMS
 from tests.fake_ollama import FakeOllama
 
 
@@ -81,16 +81,29 @@ class Benchmark(unittest.TestCase):
             s = loaded["summaries"][0]
             self.assertEqual(s["sanity_pass_rate"], 1.0)
             self.assertAlmostEqual(s["overall_median_tokens_per_sec"], 10, 1)
-            self.assertEqual(report.current_html(saved["dir"]), saved["html"])
-            with open(saved["html"], encoding="utf-8") as f:
-                page = f.read()
-            self.assertIn("first try &lt;b&gt;", page)
-            self.assertIn("25%", page)
+            self.assertEqual(metrics.fmt_gpu(s["memory"]), "25%")
             report.save_note(saved["dir"], "changed")
             self.assertEqual(report.load_report(saved["dir"])["note"], "changed")
-            with open(report.current_html(saved["dir"]), encoding="utf-8") as f:
-                self.assertIn("Note <code>changed</code>", f.read())
-            self.assertEqual(sorted(os.listdir(saved["dir"])), ["report.html", "results.json"])
+            self.assertEqual(os.listdir(saved["dir"]), ["results.json"])
+
+    def test_delete(self):
+        with tempfile.TemporaryDirectory() as out:
+            for name, files in (("a", ("results.json", "report.html")), ("b", ("results.json", "mine.txt"))):
+                path = os.path.join(out, name)
+                os.makedirs(path)
+                for file in files:
+                    open(os.path.join(path, file), "w").close()
+                report.delete_report(path)
+            self.assertEqual(os.listdir(out), ["b"])
+            self.assertEqual(os.listdir(os.path.join(out, "b")), ["mine.txt"])  # not ours, so kept
+
+    def test_expected_time(self):
+        run = {"latency_ms": 2000, "eval_tokens_per_sec": 10}
+        s = aggregate_model({"model": "m", "warmup_ms": 5000, "long_input": {"total_ms": 7000}, "prompts": [
+            {"prompt_id": "short", "runs": [run, run]}]})
+        self.assertEqual(metrics.expected_seconds(s, ["short"], 3, 0, False), 11)
+        self.assertEqual(metrics.expected_seconds(s, ["short", "new"], 1, 10, True), 5 + 4 + 20 + 7)
+        self.assertIsNone(metrics.expected_seconds(summary(), ["short"], 1, 0, False))
 
     def test_benchmarks_from_the_first_version_still_load(self):
         with tempfile.TemporaryDirectory() as out:
@@ -104,7 +117,6 @@ class Benchmark(unittest.TestCase):
             loaded = report.load_report(path)
             self.assertIsNone(loaded["server_settings"])
             self.assertEqual(loaded["summaries"][0]["test_version"], 1)
-            self.assertTrue(os.path.exists(report.current_html(path)))
 
     def test_small_context_skips_long_input(self):
         with FakeOllama() as fake:
@@ -155,13 +167,14 @@ class Models(unittest.TestCase):
 class Commands(unittest.TestCase):
     def test_every_system_has_commands(self):
         for system in SYSTEMS:
-            for command in _setting_commands("OLLAMA_KEEP_ALIVE", "5m", system):
+            for command in setting_commands("OLLAMA_KEEP_ALIVE", "5m", system):
                 self.assertIn("ollama_keep_alive", command.lower())
 
-    def test_tuned_copy(self):
-        self.assertIn("New-TemporaryFile", _tuned_model_command("a:b", {"num_ctx": 1}, True))
-        self.assertIn("mktemp", _tuned_model_command("a:b", {"num_ctx": 1}))
-        self.assertIsNone(_tuned_model_command("a:b-tuned", {"num_ctx": 1}))
+    def test_only_plain_values_go_into_a_command(self):
+        self.assertIn("-1", setting_commands("OLLAMA_KEEP_ALIVE", "-1", "windows")[0])
+        for value in ("", "1; rm x", "$(x)", "a b", '"', "1\n2"):
+            with self.assertRaises(ValueError):
+                setting_commands("OLLAMA_KEEP_ALIVE", value, "linux")
 
 
 if __name__ == "__main__":

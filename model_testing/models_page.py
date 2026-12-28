@@ -55,17 +55,15 @@ class ModelsPage(ttk.Frame):
         self.install_btn.pack(side="left", padx=(px(8), 0))
         self.download_btn = ttk.Button(row, text="Download to folder", command=self.download)
         self.download_btn.pack(side="left", padx=px(8))
-        self.stop_btn = ttk.Button(row, text="Stop", style="Danger.TButton", state="disabled",
-                                   command=self.stop_event.set)
-        self.stop_btn.pack(side="left")
+        self.stop_btn = ttk.Button(row, text="Stop", style="Danger.TButton", command=self.stop_event.set)
         ttk.Button(row, text="Browse models online",
                    command=lambda: webbrowser.open(LIBRARY)).pack(side="right")
-        self.info = ttk.Label(get, style="Muted.TLabel", wraplength=px(900),
+        self.info = ttk.Label(get, style="Muted.TLabel", justify="left",
                               text="Pick a model below, or type a name from ollama.com. Download to "
                                    "folder saves a copy for computers without internet.")
-        self.info.pack(anchor="w", pady=(px(8), px(4)))
-        self.progress = ttk.Progressbar(get, maximum=1.0)
-        self.progress.pack(fill="x")
+        ui.wrap(self.info, get)
+        self.info.pack(anchor="w", pady=(px(8), 0))
+        self.progress = ttk.Progressbar(get, maximum=1.0)  # shown while downloading
 
         lists = ui.card(self, px=px)
         lists.outer.pack(fill="both", expand=True)
@@ -75,29 +73,27 @@ class ModelsPage(ttk.Frame):
         for key, label in VIEWS:
             self.nav[key] = ttk.Button(top, text=label, command=lambda k=key: self.show(k))
             self.nav[key].pack(side="left", padx=(0, px(4)))
-        self.remove_btn = ttk.Button(top, text="Remove…", style="Danger.TButton",
+        self.installed_buttons = ttk.Frame(top, style="Plain.TFrame")
+        self.remove_btn = ttk.Button(self.installed_buttons, text="Remove…", style="Danger.TButton",
                                      command=self.remove)
-        self.pi_btn = ttk.Button(top, text="Add to Pi", command=self.add_to_pi)
+        self.pi_btn = ttk.Button(self.installed_buttons, text="Add to Pi", command=self.add_to_pi)
         self.filters = ttk.Frame(top, style="Plain.TFrame")
         self.hide_btn = ttk.Button(self.filters, command=self.toggle_chinese)
         self.hide_btn.pack(side="right")
-        self.computer = ttk.Combobox(self.filters, state="readonly", width=30,
+        self.computer = ttk.Combobox(self.filters, state="readonly", width=28,
                                      values=[THIS_COMPUTER, *catalog.COMPUTERS, ALL_MODELS])
         saved = self.settings.get("list_for")
         self.computer.set(saved if saved in self.computer["values"] else THIS_COMPUTER)
         self.computer.bind("<<ComboboxSelected>>", lambda _e: self._pick_computer())
         self.computer.pack(side="right", padx=px(8))
-        ttk.Label(self.filters, text="Models for", style="Muted.TLabel").pack(side="right")
+        ttk.Label(self.filters, text="For", style="Muted.TLabel").pack(side="right")
         self.folder_buttons = ttk.Frame(top, style="Plain.TFrame")
         self.install_folder_btn = ttk.Button(self.folder_buttons, text="Install from folder",
                                              style="Accent.TButton", command=self.install_offline)
-        self.install_folder_btn.pack(side="right")
         self.folder_btn = ttk.Button(self.folder_buttons, text="Change folder…",
                                      command=self.choose_folder)
-        self.folder_btn.pack(side="right", padx=px(8))
         self.delete_btn = ttk.Button(self.folder_buttons, text="Delete…", style="Danger.TButton",
                                      command=self.delete_offline)
-        self.delete_btn.pack(side="right")
         self.program_bar = ttk.Frame(lists, style="Plain.TFrame")
         ttk.Label(self.program_bar, text="Download for", style="Muted.TLabel").pack(side="left")
         self.target = ttk.Combobox(self.program_bar, state="readonly", width=20, values=programs.COMPUTERS)
@@ -107,12 +103,10 @@ class ModelsPage(ttk.Frame):
                                                              self.caption.configure(text=self.captions["programs"])))
         self.target.pack(side="left", padx=px(8))
 
-        def program_button(text, command, style="TButton", side="right"):
-            made = ttk.Button(self.program_bar, text=text, command=command, style=style)
-            made.pack(side=side, padx=(px(6), 0) if side == "right" else (0, px(6)))
-            return made
-        self.save_program_btn = program_button("Download", self.save_program, side="left")
-        self.save_programs_btn = program_button("Download all", self.save_all_programs, side="left")
+        def program_button(text, command, style="TButton"):
+            return ttk.Button(self.program_bar, text=text, command=command, style=style)
+        self.save_program_btn = program_button("Download", self.save_program)
+        self.save_programs_btn = program_button("Download all", self.save_all_programs)
         self.program_btn = program_button("Install", self.install_program, "Accent.TButton")
         self.saved_program_btn = program_button("Install from folder", self.install_saved_program)
         self.delete_program_btn = program_button("Delete…", self.delete_program, "Danger.TButton")
@@ -120,27 +114,30 @@ class ModelsPage(ttk.Frame):
         self.certificates_box = ttk.Checkbutton(
             lists, variable=self.certificates_var, command=self.set_certificates,
             text="Let Node.js, Pi and npm accept any certificate (NODE_TLS_REJECT_UNAUTHORIZED=0). Less safe.")
-        self.caption = ttk.Label(lists, style="Muted.TLabel", wraplength=px(1000))
+        self.caption = ttk.Label(lists, style="Muted.TLabel", justify="left")
+        ui.wrap(self.caption, lists)
         self.caption.pack(anchor="w", pady=(0, px(6)))
         self.captions = dict.fromkeys(self.nav, "")
 
         self.picks = ui.Table(lists, [
-            ("name", "Model", 170, "w", True), ("good", "Good for", 125, "w", False), ("can", "Can do", 200, "w", False),
-            ("size", "Size (GB)", 75, "e", False), ("speed", "Expected speed", 155, "w", False),
-            ("status", "Status", 125, "w", False), ("country", "Country", 105, "w", False),
-            ("released", "Released", 90, "w", False)],
-            px, height=8, on_select=self._pick)
-        self.details = ttk.Label(lists, style="Muted.TLabel", wraplength=px(920), justify="left")
+            ("name", "Model", 160, "w", True), ("good", "Good for", 125, "w", False), ("can", "Can do", 190, "w", False),
+            ("size", "Size (GB)", 70, "e", False), ("speed", "Expected speed", 170, "w", False),
+            ("status", "Status", 115, "w", False), ("country", "Country", 95, "w", False),
+            ("released", "Released", 85, "w", False)],
+            px, height=8, on_select=self._pick, drop=("can",))
+        self.details = ttk.Label(lists, style="Muted.TLabel", justify="left")
+        ui.wrap(self.details, lists)
         self.table = ui.Table(lists, [
             ("name", "Model", 170, "w", True), ("good", "Good for", 125, "w", False), ("can", "Can do", 200, "w", False),
             ("size", "Size (GB)", 75, "e", False), ("speed", "Tokens/sec", 90, "e", False),
             ("params", "Params", 65, "e", False), ("quant", "Quantization", 100, "w", False),
-            ("fit", "On this computer", 400, "w", True)], px, height=8)
+            ("fit", "On this computer", 230, "w", True)], px, height=8, on_select=self._draw_buttons,
+            drop=("params", "quant"))
         self.folder_table = ui.Table(lists, [
             ("name", "Model", 170, "w", True), ("good", "Good for", 125, "w", False), ("can", "Can do", 200, "w", False),
             ("size", "Size (GB)", 75, "e", False), ("status", "Status", 130, "w", False),
-            ("fit", "On this computer", 400, "w", True)],
-            px, height=8, on_select=lambda: self._fill_name(self.folder_table))
+            ("fit", "On this computer", 210, "w", True)],
+            px, height=8, on_select=lambda: (self._fill_name(self.folder_table), self._draw_buttons()))
         self.program_table = ui.Table(lists, [
             ("name", "Program", 110, "w", False), ("here", "On this computer", 230, "w", True),
             ("newest", "Newest", 100, "w", False), ("saved", "In folder", 100, "w", False),
@@ -157,8 +154,7 @@ class ModelsPage(ttk.Frame):
             self.nav[name].configure(style="NavOn.TButton" if name == key else "Nav.TButton")
             table.pack_forget()
         self.view = key
-        self.remove_btn.pack_forget()
-        self.pi_btn.pack_forget()
+        self.installed_buttons.pack_forget()
         self.filters.pack_forget()
         self.details.pack_forget()
         self.folder_buttons.pack_forget()
@@ -168,8 +164,7 @@ class ModelsPage(ttk.Frame):
             self.filters.pack(side="right")
             self.details.pack(side="bottom", anchor="w", pady=(px(8), 0))
         elif key == "installed":
-            self.remove_btn.pack(side="right")
-            self.pi_btn.pack(side="right", padx=px(8))
+            self.installed_buttons.pack(side="right")
         elif key == "folder":
             self.folder_buttons.pack(side="right")
             self._draw()  # the folder may have changed, for example a USB stick was plugged in
@@ -285,8 +280,6 @@ class ModelsPage(ttk.Frame):
         total = sum(m.size_bytes for m in app.models)
         self.captions["installed"] = (f"{len(app.models)} models, {total / 1e9:.0f} GB. Tokens/sec is from "
                                       "each model's newest benchmark.")
-        self.remove_btn.configure(state="normal" if app.models else "disabled")
-        self.pi_btn.configure(state="normal" if app.models else "disabled")
 
         self.folder_table.set_rows({
             "id": m.name, "tags": () if m.complete else ("error",), "sort": {"size": m.size_bytes},
@@ -299,16 +292,32 @@ class ModelsPage(ttk.Frame):
             f"{len(self.offline)} model{'' if len(self.offline) == 1 else 's'}. Copy the whole folder "
             "to the other computer, then choose it there." if self.offline
             else "No models here yet. Use Download to folder, or choose a folder that has some.")
-        for button in (self.install_folder_btn, self.delete_btn):
-            button.configure(state="normal" if self.offline and not self.pulling else "disabled")
+        self._draw_buttons()
         self._draw_programs()
         self.caption.configure(text=self.captions[self.view])
+
+    def _draw_buttons(self):
+        """Show what can be done with the selected model."""
+        if not hasattr(self, "captions") or not hasattr(self, "folder_table"):
+            return
+        gap = self.app.px(8)
+        ui.show_buttons([self.remove_btn, self.pi_btn], {self.remove_btn, self.pi_btn} if self.table.selected()
+                        else (), side="right", padx=(gap, 0))
+        model = next((m for m in self.offline if m.name == self.folder_table.selected()), None)
+        wanted = {self.folder_btn}
+        if model:
+            wanted.add(self.delete_btn)
+            if model.complete and not self._is_installed(model.name):
+                wanted.add(self.install_folder_btn)
+        buttons = [self.install_folder_btn, self.folder_btn, self.delete_btn]
+        ui.show_buttons(buttons, wanted, side="right", padx=(gap, 0))
+        for button in buttons:
+            button.configure(state="disabled" if self.pulling else "normal")
 
     def _fit(self, size):
         if not tuning.is_local(self.app.host):
             return "Ollama is on another computer"
-        note = tuning.fit_note(size, self.app.hardware)[1]
-        return note.split(" GB", 1)[1].lstrip(". ").replace("is too", "Too")
+        return tuning.fit_label(size, self.app.hardware)
 
     # ---- the offline folder ----
 
@@ -491,15 +500,19 @@ class ModelsPage(ttk.Frame):
         here = self.installed.get(program)
         older = bool(here and release and (here.version in ("", "?") or too_old(here.version, release.version)))
 
-        def allow(button, on):
-            button.configure(state="normal" if on and idle else "disabled")
-        self.program_btn.configure(text="Install" if not here or not here.version else "Update" if older
-                                   else "Up to date")
-        allow(self.program_btn, older)
-        allow(self.save_program_btn, release)
-        allow(self.save_programs_btn, self.releases)
-        allow(self.saved_program_btn, copy and copy.complete and programs.suits(computer))
-        allow(self.delete_program_btn, copy)
+        current = copy and copy.complete and release and copy.version == release.version
+        self.program_btn.configure(text="Install" if not here or not here.version else "Update")
+        wanted = {button for button, useful in (
+            (self.save_program_btn, release and not current), (self.save_programs_btn, self.releases),
+            (self.program_btn, older), (self.delete_program_btn, copy),
+            (self.saved_program_btn, copy and copy.complete and programs.suits(computer))) if useful}
+        left = [self.save_program_btn, self.save_programs_btn]
+        right = [self.program_btn, self.saved_program_btn, self.delete_program_btn]
+        for button in left + right:
+            button.configure(state="normal" if idle else "disabled")
+        gap = self.app.px(6)
+        ui.show_buttons(left, wanted, side="left", padx=(0, gap))
+        ui.show_buttons(right, wanted, side="right", padx=(gap, 0))
 
     def save_program(self):
         if self.program_table.selected():
@@ -748,11 +761,17 @@ class ModelsPage(ttk.Frame):
         self.pulling = on
         self.stop_event.clear()
         self.progress.configure(value=0)
-        for button in (self.install_btn, self.download_btn, self.install_folder_btn, self.folder_btn,
-                       self.delete_btn):
+        for button in (self.install_btn, self.download_btn):
             button.configure(state="disabled" if on else "normal")
+        self._draw_buttons()
         self._draw_program_buttons()
-        self.stop_btn.configure(state="normal" if on else "disabled")
+        self.stop_btn.configure(state="normal")
+        if on:
+            self.stop_btn.pack(side="left")
+            self.progress.pack(fill="x", pady=(self.app.px(6), 0))
+        else:
+            self.stop_btn.pack_forget()
+            self.progress.pack_forget()
 
     def add_to_pi(self):
         name = self.table.selected()
