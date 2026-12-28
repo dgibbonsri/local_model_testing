@@ -8,8 +8,7 @@ from datetime import datetime, timezone
 
 from .metrics import aggregate_model
 from .html_report import FORMAT_TAG, collect_ollama_settings, write_html
-from .origins import lookup_origin
-from .release_dates import add_release_dates, known_release_date
+from .model_facts import add_release_dates, known_release_date, lookup_origin
 from .tuning import detect_hardware, is_local, recommend_all
 
 

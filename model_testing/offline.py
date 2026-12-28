@@ -7,6 +7,7 @@ admin rights, Ollama checks every file, and the result is identical to an online
 """
 from __future__ import annotations
 
+import contextlib
 import errno
 import hashlib
 import http.client
@@ -17,7 +18,6 @@ import shutil
 import threading
 import time
 import urllib.request
-from contextlib import contextmanager
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -85,12 +85,32 @@ def download_model(name: str, folder: str, on_progress=None, should_stop=None) -
         files = _files(json.loads(raw))
     except (OSError, ValueError, http.client.HTTPException) as e:
         raise OllamaError(f"Can't reach the Ollama library: {getattr(e, 'reason', e)}") from e
-    total = sum(size for _, size in files)
+    download_files([(f"{REGISTRY}/v2/{path}/blobs/{d}", d, size, _blob_path(folder, d))
+                    for d, size in files], folder, on_progress, should_stop)
+    # Written last, so a model only shows up in the folder once all its files are there.
+    write_file(_manifest_path(folder, name), raw, folder)
+
+
+def write_file(target: str, data: bytes, folder: str) -> None:
+    """Write a file in the offline folder, whole or not at all."""
     try:
-        os.makedirs(os.path.join(folder, "blobs"), exist_ok=True)
-        have = sum(min(size, os.path.getsize(p)) for d, size in files
-                   for p in (_blob_path(folder, d), _blob_path(folder, d) + ".partial")
-                   if os.path.exists(p))
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target + ".partial", "wb") as f:
+            f.write(data)
+        os.replace(target + ".partial", target)
+    except OSError as e:
+        raise _disk_error(e, folder) from e
+
+
+def download_files(files: list[tuple[str, str, int, str]], folder: str, on_progress=None,
+                   should_stop=None) -> None:
+    """Download (url, sha256 digest, size, target) files into a folder and check them."""
+    total = sum(size for _, _, size, _ in files)
+    try:
+        for *_, target in files:
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+        have = sum(min(size, os.path.getsize(p)) for _, _, size, target in files
+                   for p in (target, target + ".partial") if os.path.exists(p))
         free = shutil.disk_usage(folder).free
     except OSError as e:
         raise _disk_error(e, folder) from e
@@ -98,7 +118,7 @@ def download_model(name: str, folder: str, on_progress=None, should_stop=None) -
         raise OllamaError(f"Not enough space in {folder}: {(total - have) / 1e9:.1f} GB needed, "
                           f"{free / 1e9:.1f} GB free.")
     done, shown = 0, 0.0
-    for digest, size in files:
+    for url, digest, size, target in files:
         def progress(status, count, before=done):
             nonlocal shown
             if should_stop and should_stop():
@@ -106,18 +126,8 @@ def download_model(name: str, folder: str, on_progress=None, should_stop=None) -
             if on_progress and time.monotonic() - shown > 0.1:
                 shown = time.monotonic()
                 on_progress(status, before + count, total)
-        _download_file(f"{REGISTRY}/v2/{path}/blobs/{digest}", digest, size,
-                       _blob_path(folder, digest), folder, progress)
+        _download_file(url, digest, size, target, folder, progress)
         done += size
-    # Written last, so a model only shows up in the folder once all its files are there.
-    target = _manifest_path(folder, name)
-    try:
-        os.makedirs(os.path.dirname(target), exist_ok=True)
-        with open(target + ".partial", "wb") as f:
-            f.write(raw)
-        os.replace(target + ".partial", target)
-    except OSError as e:
-        raise _disk_error(e, folder) from e
     if on_progress:
         on_progress("success", total, total)
 
@@ -228,9 +238,40 @@ def _requires(folder: str, manifest: dict) -> str:
         return ""
 
 
+# ---- delete ----
+
+def delete_saved_model(folder: str, name: str) -> int:
+    """Delete a model from a folder and return the bytes freed. Files that other models in
+    the folder also use are kept."""
+    target = _manifest_path(folder, name)
+    try:
+        with open(target, encoding="utf-8") as f:
+            mine = {d for d, _ in _files(json.load(f))}
+        # Every library counts, not only Ollama's: the folder may hold models from elsewhere.
+        for directory, _dirs, names in os.walk(os.path.join(folder, "manifests")):
+            for other in (os.path.join(directory, n) for n in names if not n.endswith(".partial")):
+                if not os.path.samefile(other, target):
+                    with open(other, encoding="utf-8", errors="replace") as f:
+                        text = f.read()
+                    mine -= {d for d in mine if d in text}
+        os.remove(target)  # first, so a half-deleted model is never listed as complete
+        freed = 0
+        for path in (_blob_path(folder, d) + end for d in mine for end in ("", ".partial")):
+            if os.path.exists(path):
+                size = os.path.getsize(path)
+                os.remove(path)
+                freed += size
+    except (OSError, ValueError) as e:
+        raise OllamaError(f"Could not delete {name} from {folder}: {getattr(e, 'strerror', None) or e}") from e
+    with contextlib.suppress(OSError):  # tidy up folders that are now empty
+        os.rmdir(os.path.dirname(target))
+        os.rmdir(os.path.dirname(os.path.dirname(target)))
+    return freed
+
+
 # ---- install ----
 
-@contextmanager
+@contextlib.contextmanager
 def _library(folder: str, name: str):
     """Offer one model from the folder to programs on this computer. Yields host:port."""
     path, tag = library_path(name)

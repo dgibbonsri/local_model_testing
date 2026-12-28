@@ -90,7 +90,7 @@ def apply_theme(root: tk.Tk, scale: float) -> None:
         on = name == "NavOn.TButton"
         color = CARD2 if on else BG
         st.configure(name, background=color, foreground=fg, bordercolor=color, lightcolor=color,
-                     darkcolor=color, padding=(px(12), px(7)),
+                     darkcolor=color, padding=(px(8), px(7)),
                      font=root.fonts["bold"] if on else base)
         st.map(name, background=[("active", CARD2)], bordercolor=[("focus", ACCENT)])
 
@@ -129,6 +129,12 @@ def apply_theme(root: tk.Tk, scale: float) -> None:
                  bordercolor=CARD2, lightcolor=ACCENT, darkcolor=ACCENT, thickness=px(10))
     st.configure("TPanedwindow", background=BG)
     st.configure("Sash", sashthickness=px(8), gripcount=0, background=BG)
+
+
+def button_width(root, label: str) -> int:
+    """Width for a page button, in ttk's unit (digits), that fits its label in bold too."""
+    fonts = (root.fonts["bold"], tkfont.nametofont("TkDefaultFont"))
+    return max(4, *(-(-font.measure(label) // font.measure("0")) for font in fonts))
 
 
 def card(parent, title: str | None = None, px=int) -> ttk.Frame:

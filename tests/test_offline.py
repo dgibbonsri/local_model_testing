@@ -11,7 +11,7 @@ from unittest import mock
 
 from model_testing import catalog, offline
 from model_testing.ollama_client import Cancelled, OllamaError, library_path, MODEL_NAME, too_old
-from model_testing.origins import countries
+from model_testing.model_facts import countries
 from model_testing.tuning import Hardware
 
 GB = 2**30
@@ -225,6 +225,25 @@ class Folder(unittest.TestCase):
         with mock.patch("model_testing.ollama_client.REGISTRY", "http://127.0.0.1:9"):
             with self.assertRaisesRegex(OllamaError, "Can't reach"):
                 offline.download_model("tiny:1b", self.folder)
+
+    def test_delete_keeps_what_others_use(self):
+        with FakeLibrary():
+            offline.download_model("tiny:1b", self.folder)
+        # Another library's model that shares the weights but not the other file.
+        other = os.path.join(self.folder, "manifests", "hf.co", "someone", "same", "latest")
+        os.makedirs(os.path.dirname(other))
+        with open(other, "w", encoding="utf-8") as f:
+            json.dump({"layers": [{"digest": digest(WEIGHTS), "size": len(WEIGHTS)}]}, f)
+        self.assertEqual(offline.delete_saved_model(self.folder, "tiny:1b"), len(CONFIG))
+        self.assertEqual(offline.list_folder(self.folder), [])
+        self.assertTrue(os.path.exists(self.weights()))
+        os.remove(other)
+        with FakeLibrary():
+            offline.download_model("tiny:1b", self.folder)
+        self.assertEqual(offline.delete_saved_model(self.folder, "tiny:1b"), len(WEIGHTS) + len(CONFIG))
+        self.assertEqual(os.listdir(os.path.join(self.folder, "blobs")), [])
+        with self.assertRaisesRegex(OllamaError, "Could not delete"):
+            offline.delete_saved_model(self.folder, "tiny:1b")
 
     def test_bad_folders_are_harmless(self):
         self.assertEqual(offline.list_folder(self.folder), [])

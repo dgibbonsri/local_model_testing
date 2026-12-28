@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Desktop app for the local-model performance benchmark.
+"""Local Model Manager: desktop app to install, benchmark and tune local models.
 
 Run with:  python launcher.py   (or double-click launch.bat / run ./launch.sh)
 """
@@ -17,20 +17,19 @@ from tkinter import messagebox, simpledialog, ttk
 ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
 
-from model_testing import catalog, tuning, ui
+from model_testing import catalog, programs, tuning, ui
 from model_testing.html_report import collect_ollama_settings, command_note, fmt_long_input
 from model_testing.autotune_dialog import AutoTuneDialog
-from model_testing.insights import (
-    best_picks, change_percent, current_smartness, noise_percent, prompt_ids, repeat_noise)
-from model_testing.metrics import fmt_gpu, fmt_seconds, fmt_size_gb, fmt_spread, gpu_percent
+from model_testing.metrics import (
+    best_picks, change_percent, current_smartness, fmt_gpu, fmt_seconds, fmt_size_gb, fmt_spread,
+    gpu_percent, noise_percent, prompt_ids, repeat_noise)
 from model_testing.models_page import ModelsPage
 from model_testing.pi_page import PiPage
 from model_testing.ollama_client import Cancelled, list_models, OllamaError, show_model
-from model_testing.prompts import PROMPTS
+from model_testing.questions import CATEGORIES, PROMPTS
 from model_testing.report import (
     current_html, list_reports, load_report, save_note, benchmark_time, write_reports)
 from model_testing.runner import count_steps, run_model
-from model_testing.smartness_tests import CATEGORIES
 
 DEFAULT_HOST = "http://localhost:11434"
 ALL_BENCHMARKS, ALL_MODELS = "All benchmarks", "All models"
@@ -62,6 +61,7 @@ def open_path(path: str) -> None:
         subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", path])
 
 
+APP_NAME = "Local Model Manager"
 NO_RECOMMENDATION = tuning.Recommendation({}, "")
 
 
@@ -74,8 +74,8 @@ class LauncherApp(tk.Tk):
     open_path = staticmethod(open_path)
 
     def __init__(self):
-        super().__init__(className="Model-benchmark")
-        self.title("Model Benchmark")
+        super().__init__(className="Local-model-manager")
+        self.title(APP_NAME)
         # Fonts follow the display's DPI, so sizes given in pixels have to as well.
         self.ui_scale = max(1.0, self.winfo_fpixels("1i") / 96.0)
         width = min(self.px(1120), int(self.winfo_screenwidth() * 0.95))
@@ -86,7 +86,7 @@ class LauncherApp(tk.Tk):
 
         self.events: queue.Queue = queue.Queue()  # worker threads -> main thread
         self.models = []           # installed models (ModelInfo)
-        self.included = {}         # model name -> ticked on the Run page?
+        self.included = {}         # model name -> ticked on the Benchmarks page?
         self.live = {}             # model name -> status text during a benchmark
         self.host = DEFAULT_HOST   # host the model list came from
         self.shown = {}            # (host, refresh, model) -> Ollama's description of the model
@@ -125,16 +125,15 @@ class LauncherApp(tk.Tk):
         px = self.px
         header = ttk.Frame(self, padding=(px(16), px(12), px(16), px(8)))
         header.pack(fill="x")
-        ttk.Label(header, text="Model Benchmark", style="Title.TLabel").pack(side="left",
-                                                                             padx=(0, px(14)))
+        ttk.Label(header, text=APP_NAME, style="Title.TLabel").pack(side="left", padx=(0, px(14)))
         self.nav = {}
-        for key, label in (("run", "Run"), ("results", "Results"), ("tuning", "Tuning"),
+        for key, label in (("run", "Benchmarks"), ("results", "Results"), ("tuning", "Tuning"),
                            ("models", "Models"), ("pi", "Pi")):
-            btn = ttk.Button(header, text=label, width=max(4, len(label)),
+            btn = ttk.Button(header, text=label, width=ui.button_width(self, label),
                              command=lambda k=key: self.show_page(k))
             btn.pack(side="left", padx=(0, px(4)))
             self.nav[key] = btn
-        self.refresh_btn = ttk.Button(header, text="Refresh", command=self.refresh_models)
+        self.refresh_btn = ttk.Button(header, text="Refresh", width=8, command=self.refresh_models)
         self.refresh_btn.pack(side="right")
         self.host_var = tk.StringVar(value=DEFAULT_HOST)
         entry = ttk.Entry(header, textvariable=self.host_var, width=19)
@@ -216,7 +215,7 @@ class LauncherApp(tk.Tk):
                                                                     padx=(0, self.px(6)))
         return row
 
-    # ---------------- Run page ----------------
+    # ---------------- Benchmarks page ----------------
 
     def _build_run(self, page):
         px = self.px
@@ -1047,7 +1046,10 @@ class LauncherApp(tk.Tk):
         ticket, host, error = payload
         if ticket == self.refresh_id:
             self.dot.configure(foreground=ui.ERR)
-            self.notify(f"Can't reach Ollama at {host}. Is it running? ({error})", "error")
+            if tuning.is_local(host) and not programs.find_ollama():
+                self.notify("Ollama is not installed on this computer. Install it under Models > Programs.", "error")
+            else:
+                self.notify(f"Can't reach Ollama at {host}. Is it running? ({error})", "error")
 
     # ================ running a benchmark ================
 

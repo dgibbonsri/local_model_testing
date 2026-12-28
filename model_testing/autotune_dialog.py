@@ -7,7 +7,6 @@ import tkinter as tk
 from tkinter import ttk
 
 from . import tuning, ui
-from .autotune import autotune
 from .ollama_client import Cancelled
 
 
@@ -123,7 +122,7 @@ class AutoTuneDialog(tk.Toplevel):
 
         def work():
             try:
-                result = autotune(host, model, hw, context, current, on_start=on_start,
+                result = tuning.autotune(host, model, hw, context, current, on_start=on_start,
                                   on_trial=lambda t: app.call(lambda: self._trial(t)),
                                   should_stop=self.stop_event.is_set)
                 app.call(lambda: self._done(result, None))

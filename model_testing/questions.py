@@ -1,16 +1,84 @@
-"""Smartness test suite: short questions with answers a program can check.
+"""Everything models are asked: the timed prompts, the long input and the smartness questions.
 
-Each test has an id, a category, a prompt, the expected answer (for the report) and
-`check`, which takes the response and returns (passed, reason). Model output is
-never executed.
+Smartness questions have an id, a category, a prompt, the expected answer (for the report)
+and `check`, which takes the response and returns (passed, reason). Model output is never
+executed.
 
-Raise TEST_VERSION whenever questions, limits or scoring change, here or in the
-sanity check, so old and new scores are not compared with each other.
+Raise TEST_VERSION whenever questions, limits or scoring change, here or in the sanity
+check, so old and new scores are not compared with each other.
 """
 from __future__ import annotations
 
 import json
+import random
 import re
+
+# ---- timed prompts ----
+
+PROMPTS = [
+    {
+        "id": "short",
+        "label": "Short factual",
+        "system": "You are a precise, concise assistant.",
+        "prompt": "In one sentence, what is the capital of France?",
+        "max_tokens": 256,  # room for models that think before answering
+    },
+    {
+        "id": "medium",
+        "label": "Medium summarization",
+        "system": "You are a precise, concise assistant.",
+        "prompt": (
+            "Summarize the following passage in at most three sentences:\n\n"
+            "The city of Aldervale grew rapidly after the railway arrived in 1887. "
+            "Factories opened along the tracks, and thousands of workers moved in from "
+            "the surrounding farms. The harbor district expanded, and by 1920 the town "
+            "was a major hub for grain and steel shipping. Today Aldervale is known for "
+            "its clockmakers and its annual lantern festival, but it still struggles with "
+            "rising housing costs and an aging network of industrial buildings. "
+            "Planners have proposed turning the old rail yards into housing, parks, and "
+            "a light-rail station, a plan that residents have debated for years."
+        ),
+        "max_tokens": 256,
+    },
+    {
+        "id": "code",
+        "label": "Code generation",
+        "system": "You are a precise, concise assistant.",
+        "prompt": (
+            "Write a Python function `is_palindrome(s)` that takes a string and returns "
+            "True if it reads the same forwards and backwards, ignoring case and "
+            "punctuation. Output only the function, no explanation."
+        ),
+        "max_tokens": 512,
+    },
+]
+
+# ---- long input: how fast a model reads about 3,000 tokens, and whether it really did ----
+
+LONG_CONTEXT = 4096  # context this test needs, reply included
+LONG_MAX_TOKENS = 200
+
+_PEOPLE = ("Marta", "Joon", "Elif", "Pedro", "Aisha", "Lars", "Noor", "Tomas")
+_THINGS = ("pump", "conveyor", "boiler", "forklift", "scanner", "crane", "generator", "mixer")
+_DONE = ("inspected", "cleaned", "repaired", "tested", "replaced", "calibrated")
+_PLACES = ("the north hall", "building two", "the loading dock", "the workshop", "the cold store")
+
+
+def build_long_prompt(seed: int | None = None) -> tuple[str, str]:
+    """(prompt, code to find). The text differs every time: Ollama reuses text it has just
+    read, which would make a second run look instant."""
+    rng = random.Random(seed)
+    code = str(rng.randint(10000, 99999))
+    lines = [f"Entry {n}: {rng.choice(_PEOPLE)} {rng.choice(_DONE)} the {rng.choice(_THINGS)} in "
+             f"{rng.choice(_PLACES)} and it took {rng.randint(5, 95)} minutes."
+             for n in range(1, 131)]
+    # Near the start, because that is what gets dropped when the context is too small.
+    lines.insert(6, f"Note: the spare key for the archive opens with code {code}.")
+    return ("Read this maintenance log.\n\n" + "\n".join(lines) + "\n\nWhat code opens the archive "
+            "with the spare key? Reply with only the code."), code
+
+
+# ---- smartness ----
 
 TEST_VERSION = 2
 MAX_TOKENS = 800

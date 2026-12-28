@@ -22,3 +22,16 @@ jobs:
       - name: Open the app window
         if: runner.os == 'Windows'
         run: python -c "import launcher; app = launcher.LauncherApp(); app.update(); app.destroy()"
+  installs:  # the real programs, for the user of a throw-away computer
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: python -m tests.real_installs

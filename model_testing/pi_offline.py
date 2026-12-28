@@ -29,7 +29,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import pi
+from . import pi, pi_places
 from .pi import PiError, PiStopped
 
 RELEASES = "https://pi.dev/api/installer/releases"
@@ -246,11 +246,14 @@ def _jobs(packages: dict) -> list[tuple]:
     return [(p["url"], p["file"], p["integrity"], False) for p in packages.values() if p["file"]]
 
 
-def _save_record(folder: str, name: str, computer: str, data: dict) -> None:
-    saved = os.path.join(folder, "pi", "saved")
-    os.makedirs(saved, exist_ok=True)
+def _record(folder: str, name: str, computer: str) -> str:
     system, chip = COMPUTERS[computer]
-    path = os.path.join(saved, f"{name.replace('/', '+')}--{system}-{chip}.json")
+    return os.path.join(folder, "pi", "saved", f"{name.replace('/', '+')}--{system}-{chip}.json")
+
+
+def _save_record(folder: str, name: str, computer: str, data: dict) -> None:
+    path = _record(folder, name, computer)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path + ".partial", "w", encoding="utf-8") as f:
         json.dump({"name": name, "computer": computer, **data}, f)
     before = {f for s in list_saved(folder) if (s.name, s.computer) == (name, computer)
@@ -277,6 +280,17 @@ def _latest_tag(repo: str) -> str:
     if not re.fullmatch(r"v?\d[\w.]*", tag):
         raise PiError(f"Could not find the newest version of {repo}.")
     return tag.removeprefix("v")
+
+
+def latest_pi() -> str:
+    """Version of the newest Pi. Needs internet."""
+    try:
+        version = str(json.loads(_get(f"{RELEASES}/latest"))["version"])
+    except (ValueError, KeyError, TypeError) as e:
+        raise PiError("Pi's website gave an unexpected answer. Try again later.") from e
+    if not VERSION.fullmatch(version):
+        raise PiError("Pi's website gave an unexpected answer. Try again later.")
+    return version
 
 
 def save_pi(folder: str, computer: str, on_line, stopped) -> str:
@@ -434,6 +448,26 @@ def list_saved(folder: str) -> list[Saved]:
     return sorted(found, key=lambda s: (not s.is_pi, s.name.lower(), s.computer))
 
 
+def saved_pi(folder: str, computer: str) -> Saved | None:
+    return next((s for s in list_saved(folder) if s.is_pi and s.computer == computer), None)
+
+
+def delete_saved(folder: str, item: Saved) -> int:
+    """Delete a saved copy, except files that others also use. Returns the bytes freed."""
+    freed = 0
+    try:
+        os.remove(_record(folder, item.name, item.computer))
+        for name in set(_used_files(item.data)) - {f for s in list_saved(folder) for f in _used_files(s.data)}:
+            path = _file(folder, name)
+            if os.path.isfile(path):
+                size = os.path.getsize(path)
+                os.remove(path)
+                freed += size
+    except OSError as e:
+        raise PiError(f"Could not delete {item.name} for {item.computer}. {e.strerror or e}") from e
+    return freed
+
+
 # ---- installing ----
 
 class _Library:
@@ -552,23 +586,43 @@ def _node_is_ready() -> bool:
 
 def _install_node(folder: str, item: dict) -> None:
     """Put Node.js where Pi's own installer does, for this user only."""
-    archive, base = _checked(folder, item), pi.node_folder()
+    place_folder(_checked(folder, item), pi.node_folder(), re.sub(r"\.(zip|tar\.gz)$", "", item["file"]))
+
+
+def place_folder(archive: str, base: str, inside: str, name: str = "") -> str:
+    """Unpack the folder `inside` an archive as base/name, and point base/current at it."""
     os.makedirs(base, exist_ok=True)
-    name = re.sub(r"\.(zip|tar\.gz)$", "", item["file"])
+    name = name or inside
     current = os.path.join(base, "current")
     with tempfile.TemporaryDirectory(dir=base) as work:
         _unpack(archive, work)
         if os.name == "nt":
             if os.path.isdir(current):
                 shutil.rmtree(current)
-            os.replace(os.path.join(work, name), current)
-            return
+            os.replace(os.path.join(work, inside), current)
+            return current
         target = os.path.join(base, name)
         if not os.path.isdir(target):
-            os.replace(os.path.join(work, name), target)
+            os.replace(os.path.join(work, inside), target)
         link = os.path.join(work, "current")
         os.symlink(target, link)
         os.replace(link, current)
+    return current
+
+
+def link_commands(folder: str, names: tuple[str, ...]) -> str:
+    """Make commands available in ~/.local/bin, unless the computer already has them."""
+    target = os.path.expanduser("~/.local/bin")
+    os.makedirs(target, exist_ok=True)
+    for name in names:
+        link = os.path.join(target, name)
+        source = os.path.join(folder, name)
+        # Never replace or hide a command that came from somewhere else.
+        if not os.path.exists(source) or shutil.which(name) or os.path.lexists(link):
+            continue
+        os.symlink(source, link)
+    return "" if target in os.environ.get("PATH", "").split(os.pathsep) else (
+        f"To use it in a terminal, add {target} to your PATH.")
 
 
 def _install_tools(folder: str, tools: dict) -> None:
@@ -624,6 +678,8 @@ def install(item: Saved, folder: str, on_line, stopped) -> str:
 
 
 def _install_pi(data, folder, env, library, on_line, stopped) -> str:
+    if pi_places.installing_skips_certificates():
+        pi_places.accept_any_certificate(True)
     if not _node_is_ready():
         on_line("Installing Node.js…")
         _install_node(folder, data["node"])
@@ -637,4 +693,8 @@ def _install_pi(data, folder, env, library, on_line, stopped) -> str:
     if not pi.find_pi():
         raise PiError("Pi's installer finished, but Pi was not found.")
     found = pi.version()
-    return "" if found == data["version"] else f"Pi reports version {found}."
+    remarks = [] if found == data["version"] else [f"Pi reports version {found}."]
+    if os.name != "nt" and not shutil.which("pi"):
+        # Without a terminal, Pi's installer doesn't make its command available.
+        remarks.append(link_commands(os.path.dirname(pi.find_pi()), ("pi",)))
+    return " ".join(filter(None, remarks))

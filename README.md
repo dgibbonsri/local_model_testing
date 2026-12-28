@@ -1,18 +1,19 @@
-# model_testing
+# Local Model Manager
 
-Cycles through all models available in a local Ollama server, runs a
-standardized performance test per model, and saves structured results.
+Installs, benchmarks and tunes local AI models that run in Ollama, also on computers
+without internet, and manages the Pi coding agent.
 
 ## Requirements
-- Python 3.10+ (stdlib only)
-- A running Ollama server (default `http://localhost:11434`)
+- Python 3.10+ with tkinter (nothing else). Without it, the launch scripts install the copy in the
+  offline folder, if there is one (see [Offline computers](#offline-computers))
+- Ollama (default `http://localhost:11434`). The app can install it: **Models** > "Programs"
 
 ## Quick start
 
 **App (recommended):** double-click `launch.bat` on Windows or run
 `./launch.sh` on Linux/macOS. It has five pages:
 
-- **Run** - tick the models and prompts to test, then Run. Shows progress, a
+- **Benchmarks** - tick the models and prompts to test, then Run benchmark. Shows progress, a
   rough time estimate and an optional log. Stop ends a benchmark early and saves the
   models that finished.
 - **Results** - every run from every saved benchmark in one sortable table, with the
@@ -27,7 +28,7 @@ standardized performance test per model, and saves structured results.
   combinations on one model and offers to save the fastest. Its result also becomes the
   recommendation for that model.
 - **Models** - models recommended for this computer's GPU and memory, with the speed to
-  expect; install or remove models; and save copies for computers without internet (see
+  expect; install or remove models; install or update Ollama, Python and Node.js; and save copies for computers without internet (see
   [Offline computers](#offline-computers)).
   Every list of models shows what each is **Good for** (from the app's own list of 50; "—"
   for others) and what it **Can do** besides text: tools, images, audio, thinking.
@@ -89,10 +90,16 @@ To use a model on a computer without internet:
 1. With internet: open **Models**, pick a model and press **Download to folder**. The
    default folder is `offline_models/` in this project; "Change folder…" on the
    "Offline folder" tab picks another, such as a USB drive. Ollama isn't needed here.
-2. Copy the whole folder to the other computer, along with this app. Ollama and Python
-   have to be installed there already.
-3. There, open **Models** > "Offline folder", choose the folder, pick the model and press
-   **Install from folder**.
+2. For a new computer, open **Models** > "Programs", choose its type and press **Download all**: Ollama,
+   Python, Node.js and Pi, 1.9 to 2.9 GB for Linux and Windows.
+3. Copy this app and the whole offline folder to the other computer, side by side.
+4. There, start the app with `launch.bat` or `launch.sh`. If there is no Python, it installs the copy from
+   the folder for your account.
+5. Open **Models** > "Offline folder" and choose the folder. Under "Programs", press **Install from folder**
+   for Ollama (and Pi, which brings its own Node.js), then do the same for each model under "Offline folder".
+
+**Delete…** removes a copy from the folder. Files that another saved model also uses are kept,
+and models installed in Ollama are not touched.
 
 Stopped downloads continue where they left off, and every file is verified. The drive must
 allow files over 4 GB (exFAT or NTFS, not FAT32). Only models from the Ollama library can
@@ -106,6 +113,32 @@ GPU), mid-range (16 GB) or high-end (32 GB, such as an RTX 5090) computer, or al
 to choose what to download for another computer. "Hide Chinese models" also hides models that another country's company made from a Chinese
 one, such as Bonsai 2 (USA, made from Qwen). These show both countries.
 
+## Installing Ollama, Python, Node.js and Pi
+**Models** > "Programs" shows the installed and newest version of each. **Install** or **Update** downloads
+it into the offline folder, checks it and installs it. Everything goes in your own account, so no
+admin rights are needed:
+
+| | Windows | Linux | Mac |
+|---|---|---|---|
+| **Ollama** | its own installer | `~/.local`, as a service of your account | Applications, or `~/Applications` |
+| **Python** | python.org's installer | `~/.local/share/local-model-manager/python` | the same as Linux |
+| **Pi** | Pi's own installer, for your account | the same | the same |
+| **Node.js** | `%LOCALAPPDATA%\pi-node`, added to your PATH | `~/.local/share/pi-node` | the same as Linux |
+
+- An Ollama that Ollama's own Linux script installed for the whole system stays there. Updating it asks for an
+  admin password; if that fails, the previous version is put back. One from your system's package
+  manager has to be updated there.
+- On Linux and Mac, commands are linked in `~/.local/bin`, but never in place of ones you already have.
+  Python comes from [python-build-standalone](https://github.com/astral-sh/python-build-standalone), because
+  python.org has no version for these systems that installs without admin rights.
+- On Windows, the checkbox below the list sets your user variable `NODE_TLS_REJECT_UNAUTHORIZED` to `0`, for
+  networks that replace certificates with their own. It also works for a Node.js you installed yourself. All
+  Node.js programs, including Pi and npm, then accept any certificate, so a fake server is not noticed.
+  Unticking it sets `1`, the normal check. Installing Node.js here, or Pi from the offline folder, ticks it
+  unless the variable already has a value.
+- On Linux, Ollama needs `zstd` or Python 3.14 to unpack, and runs while you are logged in. GPU drivers
+  are not installed.
+
 ## Pi
 The **Pi** page works on the Pi installation in `~/.pi/agent` (or `PI_CODING_AGENT_DIR`):
 
@@ -117,7 +150,9 @@ The **Pi** page works on the Pi installation in `~/.pi/agent` (or `PI_CODING_AGE
   reads. These servers are only for Pi; benchmarks still use Ollama.
 - **Packages** and **Find packages** - search npm, install, update and remove packages. Packages
   run with full access to your computer, so only install ones you trust.
-- **Check for updates** and **Update Pi**. If Pi is missing, the page offers its install command.
+- **Check for updates** and **Update Pi**. If Pi is missing, the page offers **Install Pi**, which uses the
+  copy in the offline folder or else downloads one, and **Download for later**. Both are also under
+  **Models** > "Programs", for any kind of computer.
 
 - **Skills** and **Find skills** - search [skills.sh](https://skills.sh) or list every skill in a GitHub
   repository, then install, update and remove them. Pi's own folder, the shared `~/.agents/skills` and
@@ -157,9 +192,9 @@ set `OLLAMA_CONTEXT_LENGTH` instead (**Tuning** > "Server settings").
 
 ## Release date and country
 Ollama provides neither. Known release dates are listed in
-`model_testing/release_dates.py`; others come from the model's Hugging Face page
+`model_testing/model_facts.py`; others come from the model's Hugging Face page
 (needs internet) and are marked `~` as approximate. Country is where the original
-model's developer is based, from `model_testing/origins.py`. Unknown values show "—".
+model's developer is based, from the same file. Unknown values show "—".
 
 ## What it measures
 Per run: total latency, time-to-first-token, load duration, generation
@@ -176,7 +211,7 @@ The long-input test does not count towards tok/s.
 and summarizing, each asked once and checked by rules. One question is worth about 4%,
 so small differences mean little. Model output is never executed. Scores from before
 this set existed are marked "old" and are not compared with new ones. When changing
-questions or scoring, raise `TEST_VERSION` in `model_testing/smartness_tests.py`.
+questions or scoring, raise `TEST_VERSION` in `model_testing/questions.py`.
 
 ## Tests
 ```

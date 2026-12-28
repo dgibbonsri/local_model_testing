@@ -92,6 +92,7 @@ class FakeOllama:
                     "total_duration": 2 * 10**9, "load_duration": 10**8})
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.handle_error = lambda *_: None  # a stopped test hangs up; that is no error
         self.host = f"http://127.0.0.1:{self.server.server_port}"
 
     def __enter__(self):

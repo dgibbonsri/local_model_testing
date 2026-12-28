@@ -4,11 +4,10 @@ import tempfile
 import unittest
 from unittest import mock
 
-from model_testing.autotune import autotune
 from model_testing.ollama_client import Cancelled, list_models
 from model_testing.report import write_reports
 from model_testing.tuning import (
-    clean, describe, fit_note, Hardware, load_measured, measurement, recommend, recommend_all,
+    autotune, clean, describe, fit_note, Hardware, load_measured, measurement, recommend, recommend_all,
     hints, save_measured)
 from tests.fake_ollama import FakeOllama
 

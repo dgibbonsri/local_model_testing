@@ -17,6 +17,8 @@ from .pi import PiError
 
 AGENT, SESSIONS = "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"
 VARIABLES = (AGENT, SESSIONS)
+NO_CERTIFICATES = "NODE_TLS_REJECT_UNAUTHORIZED"
+WINDOWS = os.name == "nt"
 VALUE = r"""(?P<value>'[^']*'|"[^"]*"|[^\s'";&|]*)[ \t]*(?:\#.*)?$"""
 _from_windows = set()  # variables that load() took from the registry
 
@@ -158,7 +160,6 @@ def _registry(name: str) -> tuple[str, str]:
 
 
 def _to_registry(name: str, value: str) -> None:
-    import ctypes
     import winreg
     with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_SET_VALUE) as key:
         if value:
@@ -166,7 +167,28 @@ def _to_registry(name: str, value: str) -> None:
         else:
             with contextlib.suppress(FileNotFoundError):
                 winreg.DeleteValue(key, name)
-    # Tell running programs, so that new terminals get the new value: WM_SETTINGCHANGE.
+    _announce()
+
+
+def add_to_path(folders: list[str]) -> None:
+    """Add folders to the Windows user's PATH, keeping what is there exactly as it is."""
+    import winreg
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, "Environment", 0,
+                            winreg.KEY_READ | winreg.KEY_SET_VALUE) as key:
+        try:
+            value, kind = winreg.QueryValueEx(key, "Path")
+        except FileNotFoundError:
+            value, kind = "", winreg.REG_EXPAND_SZ
+        there = {os.path.normcase(os.path.expandvars(p)).rstrip("\\") for p in str(value).split(";")}
+        new = [f for f in folders if os.path.normcase(f).rstrip("\\") not in there]
+        if new:
+            winreg.SetValueEx(key, "Path", 0, kind, ";".join([*filter(None, [str(value).rstrip(";")]), *new]))
+    _announce()
+
+
+def _announce() -> None:
+    """Tell running programs, so that new terminals get the new value: WM_SETTINGCHANGE."""
+    import ctypes
     ctypes.windll.user32.SendMessageTimeoutW(0xFFFF, 0x1A, 0, "Environment", 2, 2000, None)
 
 
@@ -217,6 +239,24 @@ def save(name: str, value: str) -> str:
         os.environ.pop(name, None)
         load()  # a system variable may still set it
     return where
+
+
+def accepts_any_certificate() -> bool:
+    return current(NO_CERTIFICATES)[0] == "0"
+
+
+def accept_any_certificate(on: bool) -> None:
+    """Whether Node.js accepts any certificate, for networks that replace them with their own.
+
+    Everything that runs on Node.js then stops noticing fake servers. "1" means the normal check. It is
+    saved instead of removing the variable, so that installing something later keeps the user's choice.
+    """
+    save(NO_CERTIFICATES, "0" if on else "1")
+
+
+def installing_skips_certificates() -> bool:
+    """Installing Node.js or Pi on Windows turns the check off, unless the user already chose."""
+    return WINDOWS and not current(NO_CERTIFICATES)[0]
 
 
 def will_change() -> str:

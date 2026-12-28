@@ -14,9 +14,9 @@ from .skills_page import SkillLists
 
 VIEWS = (("models", "Models"), ("servers", "Servers"), ("packages", "Packages"), ("find", "Find packages"),
          ("skills", "Skills"), ("find_skills", "Find skills"), ("folder", "Offline folder"))
+CERTIFICATES = ("\n\nInstalling Pi also sets your user variable NODE_TLS_REJECT_UNAUTHORIZED to 0, so Node.js "
+                "programs stop checking certificates.")
 CONTEXTS = ("8192", "16384", "32768", "65536", "131072")
-UNIX_INSTALL = "curl -fsSL https://pi.dev/install.sh | sh"
-WINDOWS_INSTALL = 'powershell -c "irm https://pi.dev/install.ps1 | iex"'
 
 
 class PiPage(SkillLists, ttk.Frame):
@@ -56,8 +56,8 @@ class PiPage(SkillLists, ttk.Frame):
         self.update_btn.pack(side="right")
         self.check_btn = ttk.Button(row, text="Check for updates", command=self.check_updates)
         self.check_btn.pack(side="right", padx=px(8))
-        self.copy_btn = ttk.Button(row, text="Copy install command", style="Accent.TButton",
-                                   command=self.copy_install)
+        self.install_pi_btn = ttk.Button(row, text="Install Pi", style="Accent.TButton", command=self.install_pi)
+        self.save_pi_now_btn = ttk.Button(row, text="Download for later", command=self.save_pi)
         row = ttk.Frame(top, style="Plain.TFrame")
         row.pack(fill="x", pady=(px(8), 0))
         self.stop_btn = ttk.Button(row, text="Stop", style="Danger.TButton", state="disabled",
@@ -253,10 +253,13 @@ class PiPage(SkillLists, ttk.Frame):
                 f"   ·   starts with {self.default[1]}" if self.default[1] else ""))
         if not self.info.cget("text"):
             self.info.configure(text=f"Settings folder: {pi.agent_dir()}")
-        if self.version == "":
-            self.copy_btn.pack(side="right")
-        else:
-            self.copy_btn.pack_forget()
+        missing = self.version == ""
+        for button in ((self.update_btn, self.check_btn) if missing
+                       else (self.install_pi_btn, self.save_pi_now_btn)):
+            button.pack_forget()
+        for button, gap in (((self.install_pi_btn, 0), (self.save_pi_now_btn, app.px(8))) if missing
+                            else ((self.update_btn, 0), (self.check_btn, app.px(8)))):
+            button.pack(side="right", padx=gap)
 
         # Models: what Ollama has, then what only Pi still lists.
         installed = {m.name for m in app.models}
@@ -383,7 +386,8 @@ class PiPage(SkillLists, ttk.Frame):
         enable(self.install_btn, ready)
         enable(self.save_btn, not self.working and package and package.npm_name)
         enable(self.save_found_btn, not self.working)
-        enable(self.save_pi_btn, not self.working)
+        for button in (self.save_pi_btn, self.save_pi_now_btn, self.install_pi_btn):
+            enable(button, not self.working)
         enable(self.save_all_btn, not self.working and any(p.npm_name for p in self.packages))
         enable(self.change_btn, not self.working)
         # Pi itself can be installed from the folder when there is none yet.
@@ -602,10 +606,24 @@ class PiPage(SkillLists, ttk.Frame):
 
     # ---- Pi and its packages ----
 
-    def copy_install(self):
-        self.app.clipboard_clear()
-        self.app.clipboard_append(WINDOWS_INSTALL if os.name == "nt" else UNIX_INSTALL)
-        self.app.notify("Copied Pi's official install command. Paste it into a terminal, then press Refresh.", "ok")
+    def install_pi(self):
+        """Install the copy in the offline folder, after downloading one if there is none."""
+        folder, computer = self.folder, pi_offline.this_computer()
+        copy = pi_offline.saved_pi(folder, computer)
+        there = copy and copy.complete
+        note = CERTIFICATES if pi_places.installing_skips_certificates() else ""
+        if not messagebox.askyesno("Install Pi", (
+                f"Install Pi {copy.version} from {folder}? No internet is needed." if there else
+                f"Download the newest Pi to {folder} and install it? The download stays there until you delete it.")
+                + "\n\nIt is installed for your account only, without admin rights. Node.js is included, and is "
+                f"installed too if this computer has none that works.{note}", parent=self.app):
+            return
+
+        def job(progress):
+            if not there:
+                pi_offline.save_pi(folder, computer, progress, self.stop_event.is_set)
+            return pi_offline.install(pi_offline.saved_pi(folder, computer), folder, progress, self.stop_event.is_set)
+        self._work("Installing Pi…", job, lambda remark: f"Installed Pi. {remark or 'Open a new terminal and type pi.'}")
 
     def open_folder(self):
         folder = pi.agent_dir()
@@ -631,6 +649,9 @@ class PiPage(SkillLists, ttk.Frame):
             return
         if app.running:
             app.notify("Wait for the test to finish: this would slow it down.", "warn")
+            return
+        if app.models_page.pulling:
+            app.notify("Wait for the Models page to finish.", "warn")
             return
         self.stop_event.clear()
         self.working = True
@@ -801,9 +822,10 @@ class PiPage(SkillLists, ttk.Frame):
         def is_pi(item):
             return isinstance(item, pi_offline.Saved) and item.is_pi
         names = ", ".join("Pi" if is_pi(s) else s.name for s in items)
+        note = CERTIFICATES if any(map(is_pi, items)) and pi_places.installing_skips_certificates() else ""
         if not messagebox.askyesno(
                 "Install from folder", f"Install {names} from {folder}?\n\nThis runs programs from that "
-                "folder with full access to your computer. Only use a folder you trust.", icon="warning",
+                f"folder with full access to your computer. Only use a folder you trust.{note}", icon="warning",
                 default="no", parent=self.app):
             return
 

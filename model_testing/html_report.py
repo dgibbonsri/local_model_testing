@@ -8,9 +8,8 @@ import subprocess
 import sys
 
 from .catalog import can_do, good_for
-from .insights import best_picks
-from .metrics import aggregate_model, fmt_gpu, fmt_seconds, fmt_size_gb, fmt_spread
-from .smartness_tests import CATEGORIES, TEST_VERSION
+from .metrics import aggregate_model, best_picks, fmt_gpu, fmt_seconds, fmt_size_gb, fmt_spread
+from .questions import CATEGORIES, TEST_VERSION
 from .tuning import describe
 
 LEADER_HEADERS = [
@@ -97,20 +96,23 @@ def _bar(value, max_value) -> str:
 
 
 # Raise the number when the page changes, so reports saved earlier are made again.
-FORMAT_TAG = '<meta name="report-format" content="3">'
+FORMAT_TAG = '<meta name="report-format" content="4">'
 
 # How this computer runs Ollama -> name shown in the report's picker.
-SYSTEMS = {"systemd": "Linux (Ollama service)", "linux": "Linux (ollama serve by hand)",
+SYSTEMS = {"systemd": "Linux (Ollama service)", "systemd-user": "Linux (Ollama in your account)",
+           "linux": "Linux (ollama serve by hand)",
            "windows": "Windows", "macos": "macOS"}
 
+SERVICES = {"systemd": "system", "systemd-user": "user"}
 
-def _service_environment() -> dict[str, str] | None:
-    """Environment of the systemd Ollama service, or None if there is no such service."""
+
+def _service_environment(scope: str) -> dict[str, str] | None:
+    """Environment of the Ollama service of the "system" or "user", or None if there is none."""
     if not sys.platform.startswith("linux"):
         return None
     try:
         text = subprocess.run(
-            ["systemctl", "show", "ollama", "-p", "LoadState", "-p", "Environment"],
+            ["systemctl", f"--{scope}", "show", "ollama", "-p", "LoadState", "-p", "Environment"],
             capture_output=True, text=True, timeout=5, check=True).stdout
         props = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
         if props.get("LoadState") != "loaded":
@@ -125,7 +127,7 @@ def this_system() -> str:
         return "windows"
     if sys.platform == "darwin":
         return "macos"
-    return "linux" if _service_environment() is None else "systemd"
+    return next((name for name, scope in SERVICES.items() if _service_environment(scope) is not None), "linux")
 
 
 def _ollama_environment(system: str) -> dict[str, str]:
@@ -135,8 +137,8 @@ def _ollama_environment(system: str) -> dict[str, str]:
     """
     names = [name for name, _, _ in SETTINGS]
     env = {name: os.environ[name] for name in names if os.environ.get(name)}
-    if system == "systemd":
-        return _service_environment() or {}
+    if system in SERVICES:
+        return _service_environment(SERVICES[system]) or {}
     if system == "windows":
         import winreg
         for root, path in (
@@ -169,6 +171,8 @@ def command_note(system: str | None = None) -> str:
     return {
         "systemd": "Each one saves the setting and restarts Ollama, which stops any model that "
                    "is running. It asks for your password.",
+        "systemd-user": "Each one saves the setting and restarts Ollama, which stops any model that "
+                        "is running.",
         "linux": "Use the same terminal that starts 'ollama serve', then restart it.",
     }.get(system or this_system(), "Then quit and reopen Ollama.")
 
@@ -185,6 +189,13 @@ def _setting_commands(name: str, value: str, system: str) -> tuple[str, str]:
         return (f"sudo mkdir -p {folder} && printf '%s\\n' '[Service]' {line} | "
                 f"sudo tee {path} && {restart}",
                 f"sudo rm -f {path} && {restart}")
+    if system == "systemd-user":
+        folder = "~/.config/systemd/user/ollama.service.d"
+        path = f"{folder}/zz-{name.lower()}.conf"
+        restart = "systemctl --user daemon-reload && systemctl --user restart ollama"
+        line = shlex.quote(f'Environment="{name}={value}"')
+        return (f"mkdir -p {folder} && printf '%s\\n' '[Service]' {line} > {path} && {restart}",
+                f"rm -f {path} && {restart}")
     if system == "windows":
         return f"setx {name} {value}", f"reg delete HKCU\\Environment /v {name} /f"
     if system == "macos":

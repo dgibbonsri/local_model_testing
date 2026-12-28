@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from model_testing import insights, report
+from model_testing import metrics, report
 from model_testing.html_report import _setting_commands, _tuned_model_command, SYSTEMS
 from model_testing.metrics import aggregate_model
 from model_testing.ollama_client import (
@@ -27,23 +27,23 @@ class Noise(unittest.TestCase):
 
     def test_threshold(self):
         steady, shaky = summary(), summary(speeds=(8, 10, 12))
-        self.assertEqual(insights.noise_percent(steady, steady), 5.0)
-        self.assertEqual(insights.noise_percent(steady, shaky), 20.0)
-        self.assertEqual(insights.noise_percent(steady, summary(speeds=(10,))), 10.0)
-        self.assertEqual(insights.noise_percent(steady, steady, 90), 20.0)
+        self.assertEqual(metrics.noise_percent(steady, steady), 5.0)
+        self.assertEqual(metrics.noise_percent(steady, shaky), 20.0)
+        self.assertEqual(metrics.noise_percent(steady, summary(speeds=(10,))), 10.0)
+        self.assertEqual(metrics.noise_percent(steady, steady, 90), 20.0)
 
     def test_repeats_need_identical_settings(self):
         a, b = summary(speeds=(10, 10)), summary(speeds=(11, 11))
-        self.assertAlmostEqual(insights.repeat_noise([(a, {}), (b, {})]), 10)
-        self.assertEqual(insights.repeat_noise([(a, None), (b, None)]), 0)
-        self.assertEqual(insights.repeat_noise([(a, {}), (b, {"X": "1"})]), 0)
-        self.assertEqual(insights.repeat_noise(
+        self.assertAlmostEqual(metrics.repeat_noise([(a, {}), (b, {})]), 10)
+        self.assertEqual(metrics.repeat_noise([(a, None), (b, None)]), 0)
+        self.assertEqual(metrics.repeat_noise([(a, {}), (b, {"X": "1"})]), 0)
+        self.assertEqual(metrics.repeat_noise(
             [(a, {}), (summary(speeds=(11, 11), tuning={"num_ctx": 1}), {})]), 0)
 
 
 class Picks(unittest.TestCase):
     def picks(self, runs):
-        return {p["job"]: p["model"] for p in insights.best_picks(runs)}
+        return {p["job"]: p["model"] for p in metrics.best_picks(runs)}
 
     def test_no_data(self):
         self.assertEqual(set(self.picks([]).values()), {None})
@@ -61,7 +61,7 @@ class Picks(unittest.TestCase):
     def test_old_scores_are_ignored(self):
         old = summary("old", smartness={"accuracy": 100.0}, test_version=1)
         self.assertIsNone(self.picks([old])["Best answers"])
-        self.assertIsNone(insights.current_smartness(old))
+        self.assertIsNone(metrics.current_smartness(old))
 
 
 class Benchmark(unittest.TestCase):

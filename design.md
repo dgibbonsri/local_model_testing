@@ -1,4 +1,4 @@
-# model_testing — Design
+# Local Model Manager — Design
 
 ## Goal
 Cycle through every model currently available in the local Ollama server,
@@ -48,22 +48,23 @@ python -m model_testing [--host URL] [--runs N] [--timeout SEC]
 
 ## Architecture
 - `model_testing/ollama_client.py` — API wrapper (list models, generate, store a context size in a model).
-- `model_testing/prompts.py` — fixed suite.
+- `model_testing/questions.py` — everything models are asked: timed prompts, long input, smartness
+  questions with their checks, and `TEST_VERSION`.
 - `model_testing/runner.py` — warmup + measured runs + sanity + smartness + long input.
-- `model_testing/smartness_tests.py` — questions, checks and `TEST_VERSION`.
-- `model_testing/long_input.py` — the long prompt.
-- `model_testing/insights.py` — noise threshold and best model per job.
 - `model_testing/catalog.py` — recommended models and the speed to expect from them.
+- `model_testing/model_facts.py` — release dates, developers and countries.
+- `model_testing/programs.py` — downloads Ollama, Python, Node.js and Pi (through `pi_offline.py`) to the offline folder and installs
+  them for the user. `launch.sh` and `launch.bat` read the same layout to install a missing Python.
 - `model_testing/offline.py` — download models to a folder in the layout of Ollama's own
   store; install by serving that folder to Ollama as a library on 127.0.0.1, then
   renaming the result. Needs no admin rights and gives the same model ID as online.
-- `model_testing/autotune.py` — search for the fastest settings.
 - `model_testing/tuning.py` — hardware detection, saved settings, and recommendations: the
-  auto-tune result if it still applies to this model and hardware, or else an estimate.
+  auto-tune result if it still applies to this model and hardware, or else an estimate. Also
+  auto-tune, the search for the fastest settings.
 - `model_testing/pi.py` — the Pi coding agent: runs its commands for updates and packages, edits
   servers and models in `models.json` and the default model, searches npm.
 - `model_testing/pi_places.py` — Pi's folders: finds and changes the environment variables that set them, in
-  the Windows registry or shell startup files.
+  the Windows registry or shell startup files. Also turns off Node.js's certificate check on Windows.
 - `model_testing/pi_offline.py` — saves Pi and packages with all their npm dependencies (from npm's
   own lock file), and installs them by serving the folder to npm on 127.0.0.1. Pi's installer and
   `pi install` do the installing, so the result equals an online install.
@@ -71,7 +72,7 @@ python -m model_testing [--host URL] [--runs N] [--timeout SEC]
   GitHub, copies to and from the offline folder.
 - `launcher.py`, `ui.py`, `models_page.py`, `pi_page.py`, `pi_dialogs.py`, `skills_page.py`, `autotune_dialog.py` — desktop app.
 - `tests/` — unit tests with a fake Ollama server.
-- `model_testing/metrics.py` — aggregation.
+- `model_testing/metrics.py` — aggregation, noise threshold and best model per job.
 - `model_testing/report.py` — saves and loads `results.json`, writes `report.html`.
 - `model_testing/__main__.py` — CLI orchestration.
 

@@ -1,7 +1,7 @@
 import unittest
 
 from model_testing.runner import _answer, _sanity_check
-from model_testing.smartness_tests import CATEGORIES, final_answer, SMARTNESS_TESTS
+from model_testing.questions import CATEGORIES, final_answer, SMARTNESS_TESTS
 
 GOOD = {
     "pieces_of_fruit": ["Answer: 20", "8 + 12\n**Answer:** 20 pieces", "$$2 \\times 4$$\nAnswer: \\boxed{20}"],

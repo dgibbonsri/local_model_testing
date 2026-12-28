@@ -9,7 +9,7 @@ import time
 from .ollama_client import list_models, OllamaError
 from .runner import run_model
 from .report import write_reports
-from .prompts import PROMPTS
+from .questions import PROMPTS
 from .tuning import describe, detect_hardware, is_local, load_measured, load_tuning, recommend_all
 
 

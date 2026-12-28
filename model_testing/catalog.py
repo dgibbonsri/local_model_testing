@@ -9,8 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .origins import based_on, countries, lookup_origin
-from .release_dates import known_release_date
+from .model_facts import based_on, countries, known_release_date, lookup_origin
 from .tuning import Hardware
 
 CHECKED = "2026-12-27"

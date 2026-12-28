@@ -6,11 +6,11 @@ import re
 import textwrap
 import time
 
-from . import long_input as long_test
 from .metrics import fmt_seconds
 from .ollama_client import Cancelled, OllamaError, generate, loaded_model, ModelInfo
-from .prompts import PROMPTS
-from .smartness_tests import MAX_TOKENS, SMARTNESS_TESTS, TEST_VERSION
+from .questions import (
+    build_long_prompt, LONG_CONTEXT, LONG_MAX_TOKENS, MAX_TOKENS, PROMPTS, SMARTNESS_TESTS,
+    TEST_VERSION)
 
 REFUSALS = ("i'm sorry", "i’m sorry", "i am sorry", "i cannot", "i can't", "i can’t", "as an ai")
 
@@ -195,13 +195,13 @@ def _run_long_input(host, model, timeout, tuning, memory, should_stop) -> dict:
     out = {"prompt_tokens": None, "read_tokens_per_sec": None, "ttft_ms": None,
            "total_ms": None, "passed": False, "reason": ""}
     context = (memory or {}).get("context_length") or tuning.get("num_ctx")
-    if context and context < long_test.TOKENS_NEEDED:
+    if context and context < LONG_CONTEXT:
         out["reason"] = f"context of {context} tokens is too small for this test"
         return out
-    prompt, code = long_test.build_prompt()
+    prompt, code = build_long_prompt()
     try:
         gen = generate(host, model.name, prompt, timeout=timeout, should_stop=should_stop,
-                       options={**tuning, "temperature": 0, "num_predict": long_test.MAX_TOKENS})
+                       options={**tuning, "temperature": 0, "num_predict": LONG_MAX_TOKENS})
     except OllamaError as e:
         out["reason"] = str(e)
         return out

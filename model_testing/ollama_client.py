@@ -74,7 +74,7 @@ def _request_json(method: str, url: str, payload: dict | None = None, timeout: f
         body = e.read().decode("utf-8", errors="replace") if e.fp else ""
         raise OllamaError(f"HTTP {e.code} from {url}: {body[:300]}") from e
     except urllib.error.URLError as e:
-        raise OllamaError(f"Cannot reach Ollama at {url}: {e.reason}") from e
+        raise OllamaError(f"Cannot reach {url}: {e.reason}") from e
     except TimeoutError as e:
         raise OllamaError(f"no reply within {timeout:g} s") from e
     except (OSError, http.client.HTTPException) as e:
@@ -147,7 +147,7 @@ def generate(host: str, model: str, prompt: str, timeout: float = 180.0,
         body = e.read().decode("utf-8", errors="replace") if e.fp else ""
         raise OllamaError(f"HTTP {e.code} from {url}: {body[:300]}") from e
     except urllib.error.URLError as e:
-        raise OllamaError(f"Cannot reach Ollama at {url}: {e.reason}") from e
+        raise OllamaError(f"Cannot reach {url}: {e.reason}") from e
     except TimeoutError as e:
         raise OllamaError(f"no reply within {timeout:g} s") from e
     except (OSError, http.client.HTTPException) as e:
