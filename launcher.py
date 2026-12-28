@@ -446,6 +446,7 @@ class LauncherApp(tk.Tk):
             self.model_picker.set(ALL_MODELS)
         self._draw_picks()
         self._draw_results()
+        self.models_page.refresh()  # it shows the newest speeds
 
     def show_detail(self, key: str):
         self.detail.outer.pack_forget()

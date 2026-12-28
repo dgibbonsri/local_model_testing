@@ -99,8 +99,9 @@ class ModelsPage(ttk.Frame):
         self.details = ttk.Label(lists, style="Muted.TLabel", wraplength=px(920), justify="left")
         self.table = ui.Table(lists, [
             ("name", "Model", 240, "w", True), ("size", "Size (GB)", 85, "e", False),
-            ("params", "Params", 80, "e", False), ("quant", "Quantization", 120, "w", False),
-            ("fit", "On this computer", 480, "w", True)], px, height=8)
+            ("speed", "Tokens/sec", 105, "e", False), ("params", "Params", 80, "e", False),
+            ("quant", "Quantization", 120, "w", False),
+            ("fit", "On this computer", 420, "w", True)], px, height=8)
         self.folder_table = ui.Table(lists, [
             ("name", "Model", 240, "w", True), ("size", "Size (GB)", 85, "e", False),
             ("status", "Status", 200, "w", False), ("fit", "On this computer", 480, "w", True)],
@@ -183,7 +184,8 @@ class ModelsPage(ttk.Frame):
         installed = {m.name.lower() for m in app.models}
         self.offline = list_folder(self.folder)
         in_folder = {m.name.lower() for m in self.offline if m.complete}
-        speeds = self._speeds() if local else {}
+        measured_speeds = self._speeds()
+        speeds = measured_speeds if local else {}
 
         def status(name, requires):
             notes = [text for there, text in (
@@ -224,12 +226,14 @@ class ModelsPage(ttk.Frame):
 
         self.table.set_rows({
             "id": m.name, "tags": () if tuning.fit_note(m.size_bytes, app.hardware)[0] or not local
-            else ("error",), "sort": {"size": m.size_bytes},
+            else ("error",), "sort": {"size": m.size_bytes, "speed": measured_speeds.get(m.name)},
             "cells": {"name": m.name, "size": fmt_size_gb(m.size_bytes),
+                      "speed": f"{measured_speeds[m.name]:.1f}" if m.name in measured_speeds else "—",
                       "params": m.parameter_size or "—", "quant": m.quantization or "—",
                       "fit": self._fit(m.size_bytes)}} for m in app.models)
         total = sum(m.size_bytes for m in app.models)
-        self.captions["installed"] = f"{len(app.models)} models, {total / 1e9:.0f} GB"
+        self.captions["installed"] = (f"{len(app.models)} models, {total / 1e9:.0f} GB. Tokens/sec is from "
+                                      "each model's newest benchmark.")
         self.remove_btn.configure(state="normal" if app.models else "disabled")
 
         self.folder_table.set_rows({
