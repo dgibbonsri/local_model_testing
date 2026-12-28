@@ -80,6 +80,7 @@ def aggregate_model(model_result: dict) -> dict:
         "quantization": model_result.get("quantization"),
         "context_length": model_result.get("context_length"),
         "size_bytes": model_result.get("size_bytes"),
+        "capabilities": model_result.get("capabilities") or [],
         "release_date": model_result.get("release_date"),
         "developer": model_result.get("developer"),
         "country": model_result.get("country"),

@@ -92,20 +92,21 @@ class ModelsPage(ttk.Frame):
         self.captions = dict.fromkeys(self.nav, "")
 
         self.picks = ui.Table(lists, [
-            ("name", "Model", 200, "w", True), ("size", "Size (GB)", 80, "e", False),
-            ("speed", "Expected speed", 165, "w", False), ("status", "Status", 145, "w", False),
-            ("country", "Country", 125, "w", False), ("released", "Released", 95, "w", False),
-            ("good", "Good for", 130, "w", False)],
+            ("name", "Model", 170, "w", True), ("good", "Good for", 125, "w", False), ("can", "Can do", 200, "w", False),
+            ("size", "Size (GB)", 75, "e", False), ("speed", "Expected speed", 155, "w", False),
+            ("status", "Status", 125, "w", False), ("country", "Country", 105, "w", False),
+            ("released", "Released", 90, "w", False)],
             px, height=8, on_select=self._pick)
         self.details = ttk.Label(lists, style="Muted.TLabel", wraplength=px(920), justify="left")
         self.table = ui.Table(lists, [
-            ("name", "Model", 240, "w", True), ("size", "Size (GB)", 85, "e", False),
-            ("speed", "Tokens/sec", 105, "e", False), ("params", "Params", 80, "e", False),
-            ("quant", "Quantization", 120, "w", False),
-            ("fit", "On this computer", 420, "w", True)], px, height=8)
+            ("name", "Model", 170, "w", True), ("good", "Good for", 125, "w", False), ("can", "Can do", 200, "w", False),
+            ("size", "Size (GB)", 75, "e", False), ("speed", "Tokens/sec", 90, "e", False),
+            ("params", "Params", 65, "e", False), ("quant", "Quantization", 100, "w", False),
+            ("fit", "On this computer", 400, "w", True)], px, height=8)
         self.folder_table = ui.Table(lists, [
-            ("name", "Model", 240, "w", True), ("size", "Size (GB)", 85, "e", False),
-            ("status", "Status", 200, "w", False), ("fit", "On this computer", 480, "w", True)],
+            ("name", "Model", 170, "w", True), ("good", "Good for", 125, "w", False), ("can", "Can do", 200, "w", False),
+            ("size", "Size (GB)", 75, "e", False), ("status", "Status", 130, "w", False),
+            ("fit", "On this computer", 400, "w", True)],
             px, height=8, on_select=lambda: self._fill_name(self.folder_table))
         self.tables = {"recommended": self.picks, "installed": self.table,
                        "folder": self.folder_table}
@@ -212,7 +213,7 @@ class ModelsPage(ttk.Frame):
                              (choice == ALL_MODELS and rank >= catalog.UNSUITABLE) or too_old(self.version, p.requires)) else (),
                          "cells": {"name": p.name, "size": f"{p.gb:.1f}",
                                    "speed": f"Measured {measured:.0f} tok/s" if measured else speed,
-                                   "good": p.good_for, "released": p.released,
+                                   "good": p.good_for, "can": catalog.can_do(p.name), "released": p.released,
                                    "country": " / ".join(p.countries) or "—",
                                    "status": status(p.name, p.requires)}})
         self.picks.set_rows(rows)
@@ -233,6 +234,7 @@ class ModelsPage(ttk.Frame):
             "cells": {"name": m.name, "size": fmt_size_gb(m.size_bytes),
                       "speed": f"{measured_speeds[m.name]:.1f}" if m.name in measured_speeds else "—",
                       "params": m.parameter_size or "—", "quant": m.quantization or "—",
+                      "good": catalog.good_for(m.name), "can": catalog.can_do(m.name, m.capabilities),
                       "fit": self._fit(m.size_bytes)}} for m in app.models)
         total = sum(m.size_bytes for m in app.models)
         self.captions["installed"] = (f"{len(app.models)} models, {total / 1e9:.0f} GB. Tokens/sec is from "
@@ -245,6 +247,7 @@ class ModelsPage(ttk.Frame):
             "cells": {"name": m.name, "size": fmt_size_gb(m.size_bytes),
                       "status": (status(m.name, m.requires).replace(", In folder", "").replace(
                           "In folder", "Ready to install") if m.complete else "Files are missing"),
+                      "good": catalog.good_for(m.name), "can": catalog.can_do(m.name),
                       "fit": self._fit(m.size_bytes)}} for m in self.offline)
         self.captions["folder"] = f"{self.folder}   ·   " + (
             f"{len(self.offline)} model{'' if len(self.offline) == 1 else 's'}. Copy the whole folder "

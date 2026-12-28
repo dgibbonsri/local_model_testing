@@ -29,6 +29,8 @@ standardized performance test per model, and saves structured results.
 - **Models** - models recommended for this computer's GPU and memory, with the speed to
   expect; install or remove models; and save copies for computers without internet (see
   [Offline computers](#offline-computers)).
+  Every list of models shows what each is **Good for** (from the app's own list of 50; "—"
+  for others) and what it **Can do** besides text: tools, images, audio, thinking.
 - **Pi** - manage the [Pi coding agent](https://pi.dev) on this computer (see [Pi](#pi)).
 
 Shortcuts: F5 refreshes the model list, Ctrl+Enter starts a benchmark, Space ticks a model.

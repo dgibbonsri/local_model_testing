@@ -17,7 +17,7 @@ from tkinter import messagebox, simpledialog, ttk
 ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
 
-from model_testing import tuning, ui
+from model_testing import catalog, tuning, ui
 from model_testing.html_report import collect_ollama_settings, command_note, fmt_long_input
 from model_testing.autotune_dialog import AutoTuneDialog
 from model_testing.insights import (
@@ -291,10 +291,11 @@ class LauncherApp(tk.Tk):
         ttk.Button(top, text="All", command=lambda: self.include_all(True)).pack(
             side="right", padx=px(6))
         self.model_table = ui.Table(models, [
-            ("on", "", 40, "center", False), ("name", "Model", 220, "w", True),
-            ("size", "Size (GB)", 85, "e", False), ("params", "Params", 75, "e", False),
-            ("fits", "Runs on", 100, "w", False), ("settings", "Settings", 190, "w", True),
-            ("last", "Last tok/s", 95, "e", False), ("status", "Status", 200, "w", True)], px)
+            ("on", "", 40, "center", False), ("name", "Model", 170, "w", True),
+            ("good", "Good for", 125, "w", False), ("can", "Can do", 200, "w", False),
+            ("fits", "Runs on", 90, "w", False), ("settings", "Settings", 150, "w", True),
+            ("last", "Last tok/s", 80, "e", False), ("status", "Status", 130, "w", True),
+            ("size", "Size (GB)", 75, "e", False), ("params", "Params", 65, "e", False)], px)
         self.model_table.pack(fill="both", expand=True)
         tree = self.model_table.tree
         tree.bind("<ButtonRelease-1>", self._click_model)
@@ -349,7 +350,9 @@ class LauncherApp(tk.Tk):
                 "cells": {"on": "☑" if on else "☐", "name": m.name,
                           "size": fmt_size_gb(m.size_bytes), "params": m.parameter_size or "—",
                           "fits": fits, "settings": tuning.describe(options),
-                          "last": fmt_speed(speeds.get(m.name)), "status": status},
+                          "last": fmt_speed(speeds.get(m.name)), "status": status,
+                          "good": catalog.good_for(m.name),
+                          "can": catalog.can_do(m.name, m.capabilities)},
                 "sort": {"size": m.size_bytes, "last": speeds.get(m.name)}})
         self.model_table.set_rows(rows)
         self._update_run_summary()
@@ -414,15 +417,16 @@ class LauncherApp(tk.Tk):
         self.board_title = ttk.Label(board, style="Head.TLabel")
         self.board_title.pack(anchor="w", pady=(0, px(6)))
         self.board = ui.Table(board, [
-            ("model", "Model", 180, "w", True), ("when", "Tested", 130, "w", False),
-            ("settings", "Settings", 190, "w", False),
-            ("speed", "Tok/s", 70, "e", False), ("bar", "", 130, "w", False),
-            ("change", "Change", 80, "e", False), ("smart", "Smartness", 85, "e", False),
+            ("model", "Model", 170, "w", True), ("when", "Tested", 120, "w", False),
+            ("settings", "Settings", 165, "w", False),
+            ("speed", "Tok/s", 60, "e", False), ("bar", "", 100, "w", False),
+            ("change", "Change", 70, "e", False), ("smart", "Smartness", 85, "e", False),
             ("sanity", "Sanity", 65, "e", False), ("size", "Size (GB)", 85, "e", False),
             ("warmup", "Warmup (s)", 95, "e", False), ("released", "Released", 110, "w", False),
             ("country", "Country", 100, "w", False), ("gpu", "On GPU", 70, "e", False),
             ("long", "Long input (s)", 105, "e", False), ("note", "Note", 170, "w", False),
-            ("server", "Server settings", 270, "w", False)],
+            ("server", "Server settings", 270, "w", False),
+            ("good", "Good for", 125, "w", False), ("can", "Can do", 200, "w", False)],
             px, height=7, on_select=self._show_result)
         # Packed before the table so a small window shrinks the table, not the note.
         self.board_note = ttk.Label(board, style="Muted.TLabel", font=self.fonts["small"])
@@ -572,14 +576,14 @@ class LauncherApp(tk.Tk):
         if only:
             self.board_title.configure(text="Leaderboard")
             columns = ("model", "settings", "speed", "bar", "change", "smart", "gpu", "long",
-                       "sanity", "size", "warmup", "released", "country")
+                       "good", "can", "sanity", "size", "warmup", "released", "country")
             note = ("Click a heading to sort. Change compares with the model's last earlier run "
                     "with the same prompts; ≈ means it could be chance.")
         else:
             self.board_title.configure(text="All runs" if model == ALL_MODELS
                                        else f"All runs of {model}")
             columns = ("model", "when", "settings", "speed", "bar", "change", "smart", "gpu", "long",
-                       "note", "server")
+                       "good", "can", "note", "server")
             note = ("Newest run of each model first. Change compares with the run before it with "
                     "the same prompts; ≈ means it could be chance. Green = its fastest run.")
             shown.sort(key=lambda run: run[1]["model"].lower())  # keeps newest first per model
@@ -621,7 +625,9 @@ class LauncherApp(tk.Tk):
                     "sanity": f"{s['sanity_pass_count']}/{s['total_runs']}"
                     if s["total_runs"] else "—",
                     "size": fmt_size_gb(s["size_bytes"]), "warmup": fmt_seconds(s["warmup_ms"]),
-                    "released": s["release_date"] or "—", "country": s["country"] or "—"},
+                    "released": s["release_date"] or "—", "country": s["country"] or "—",
+                    "good": catalog.good_for(s["model"]),
+                    "can": catalog.can_do(s["model"], s["capabilities"])},
                 "sort": {"when": benchmark_time(path).timestamp(), "speed": speed, "bar": speed, "change": change,
                          "smart": comparable, "gpu": gpu_percent(s["memory"]),
                          "long": s["long_input"]["total_ms"] if s["long_input"] else None,
@@ -781,9 +787,10 @@ class LauncherApp(tk.Tk):
         ttk.Button(top, text="Use recommended for all",
                    command=self.use_recommended_all).pack(side="right")
         self.tuning_table = ui.Table(table, [
-            ("name", "Model", 230, "w", True), ("mine", "Your settings", 230, "w", True),
-            ("rec", "Recommended", 230, "w", True),
-            ("basis", "Based on", 170, "w", False), ("match", "", 150, "w", False)],
+            ("name", "Model", 170, "w", True),
+            ("good", "Good for", 125, "w", False), ("can", "Can do", 200, "w", False),
+            ("mine", "Your settings", 180, "w", True), ("rec", "Recommended", 180, "w", True),
+            ("basis", "Based on", 140, "w", False), ("match", "", 120, "w", False)],
             px, height=5, on_select=self._show_tuning)
         self.tuning_table.pack(fill="both", expand=True)
 
@@ -865,7 +872,9 @@ class LauncherApp(tk.Tk):
                 "name": m.name, "mine": tuning.describe(mine), "rec": tuning.describe(rec),
                 "basis": (f"Measured, {advice.speed:.1f} tok/s" if advice.speed
                           else "Estimate" if rec else "—"),
-                "match": "✓ as recommended" if rec and mine == rec else ""}})
+                "match": "✓ as recommended" if rec and mine == rec else "",
+                "good": catalog.good_for(m.name),
+                "can": catalog.can_do(m.name, m.capabilities)}})
         self.tuning_table.set_rows(rows)
         self.models_page.refresh()
         self.pi_page.refresh()

@@ -7,7 +7,7 @@ import webbrowser
 from tkinter import messagebox, ttk
 import tkinter as tk
 
-from . import pi, pi_offline, pi_places, skills, tuning, ui
+from . import catalog, pi, pi_offline, pi_places, skills, tuning, ui
 from .ollama_client import OllamaError, context_of, set_context, show_model
 from .pi_dialogs import FoldersDialog, ServerDialog
 from .skills_page import SkillLists
@@ -130,9 +130,10 @@ class PiPage(SkillLists, ttk.Frame):
         self.details = ttk.Label(lists, style="Muted.TLabel", wraplength=px(900), justify="left")
         self.tables = {
             "models": ui.Table(lists, [
-                ("name", "Model", 230, "w", True), ("status", "In Pi", 130, "w", False),
-                ("context", "Context", 95, "e", False), ("speed", "Tokens/sec", 105, "e", False),
-                ("can", "Can do", 210, "w", False), ("note", "Note", 260, "w", True)],
+                ("name", "Model", 170, "w", True),
+                ("good", "Good for", 125, "w", False), ("can", "Can do", 200, "w", False),
+                ("status", "In Pi", 90, "w", False), ("context", "Context", 75, "e", False),
+                ("speed", "Tokens/sec", 90, "e", False), ("note", "Note", 260, "w", True)],
                 px, height=8, on_select=self._draw_buttons),
             "servers": ui.Table(lists, [
                 ("name", "Name in Pi", 140, "w", False), ("url", "Address", 240, "w", True),
@@ -268,17 +269,15 @@ class PiPage(SkillLists, ttk.Frame):
         rows = []
         for m in app.models:
             entry = self.in_pi.get(m.name)
-            can = [word for key, word in (("tools", "tools"), ("vision", "images"),
-                                          ("thinking", "thinking")) if key in m.capabilities]
             rows.append(self._model_row(
-                m.name, entry, speeds.get(m.name), ", ".join(can) or "—",
+                m.name, entry, speeds.get(m.name), catalog.can_do(m.name, m.capabilities),
                 f"⚠ Ollama reads only {self.reads.get(m.name) or given:,}" if m.name in self.short
                 else "" if not m.capabilities or "tools" in m.capabilities
                 else "Can't use tools, so Pi can only chat with it",
                 "error" if m.name in self.short else None))
         for name, entry in self.in_pi.items():
             if name not in installed and app.models:
-                rows.append(self._model_row(name, entry, None, "—", "Not installed in Ollama", "error"))
+                rows.append(self._model_row(name, entry, None, catalog.can_do(name), "Not installed in Ollama", "error"))
         self.tables["models"].set_rows(rows)
         text = self.problem or (f"{len(self.in_pi)} of these are in Pi's models.json. Pick a model and "
                                 "add it; in Pi, choose it with /model.")
@@ -349,7 +348,7 @@ class PiPage(SkillLists, ttk.Frame):
         default = entry is not None and self.default == (self.provider, name)
         return {"id": name, "tags": (tag,) if tag else (),
                 "sort": {"context": context, "speed": speed},
-                "cells": {"name": name, "can": can, "note": note,
+                "cells": {"name": name, "good": catalog.good_for(name), "can": can, "note": note,
                           "status": "✓ default" if default else "✓ added" if entry is not None else "—",
                           "context": f"{context:,}" if context else "—",
                           "speed": f"{speed:.1f}" if speed else "—"}}

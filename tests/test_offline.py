@@ -119,6 +119,21 @@ class Recommended(unittest.TestCase):
         tiny = {p.name: label for p, _, label in catalog.rated(Hardware("", 0, 4 * GB, 2))}
         self.assertIn("Too big", tiny["gpt-oss:120b"])
 
+    def test_good_for_and_can_do(self):
+        self.assertEqual(catalog.good_for("qwen3-coder:30b"), "Coding")
+        self.assertEqual(catalog.good_for("gemma4:12b-tuned"), "General")
+        self.assertEqual(catalog.good_for("qwen4"), "Coding, agents")
+        self.assertEqual(catalog.good_for("someone/else:7b"), "—")
+        self.assertEqual(catalog.can_do("gemma4:12b"), "tools, images, audio, thinking")
+        self.assertEqual(catalog.can_do("phi4:14b"), "text only")
+        self.assertEqual(catalog.can_do("someone/else:7b"), "—")
+        # What Ollama reports wins over the list.
+        self.assertEqual(catalog.can_do("phi4:14b", ["completion", "vision"]), "images")
+        self.assertEqual(catalog.can_do("gemma4:12b", ["completion"]), "text only")
+        words = {"tools", "images", "audio", "thinking"}
+        for p in catalog.MODELS:
+            self.assertTrue(set(filter(None, p.can_do.split(", "))) <= words, p.name)
+
     def test_catalog_entries(self):
         names = [p.name for p in catalog.MODELS]
         self.assertEqual(len(names), len(set(names)))

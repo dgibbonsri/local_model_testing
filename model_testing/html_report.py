@@ -7,6 +7,7 @@ import shlex
 import subprocess
 import sys
 
+from .catalog import can_do, good_for
 from .insights import best_picks
 from .metrics import aggregate_model, fmt_gpu, fmt_seconds, fmt_size_gb, fmt_spread
 from .smartness_tests import CATEGORIES, TEST_VERSION
@@ -14,6 +15,8 @@ from .tuning import describe
 
 LEADER_HEADERS = [
     ("Model", "Ollama model identifier (name:tag) exactly as reported by the local server."),
+    ("Good for", "What the model is best used for, from this app's list of recommended models. — means it isn't on the list."),
+    ("Can do", "What the model handles besides text: calling tools, reading images, hearing audio, thinking before it answers."),
     ("Released", "Public release date of the model. A ~ marks an approximate date: when its Hugging Face page was created."),
     ("Country", "Country where the developer of the original model is based."),
     ("Family", "Underlying model family (e.g. qwen35, gpt-oss, llama) as reported by the server."),
@@ -94,7 +97,7 @@ def _bar(value, max_value) -> str:
 
 
 # Raise the number when the page changes, so reports saved earlier are made again.
-FORMAT_TAG = '<meta name="report-format" content="2">'
+FORMAT_TAG = '<meta name="report-format" content="3">'
 
 # How this computer runs Ollama -> name shown in the report's picker.
 SYSTEMS = {"systemd": "Linux (Ollama service)", "linux": "Linux (ollama serve by hand)",
@@ -280,6 +283,8 @@ def render_html(payload: dict) -> str:
         rows.append(f"""
         <tr{row_class}>
           <td class="model">{_esc(s['model'])}</td>
+          <td>{_esc(good_for(s['model']))}</td>
+          <td>{_esc(can_do(s['model'], s['capabilities']))}</td>
           <td style="white-space:nowrap">{_esc(s['release_date'])}</td>
           <td>{_esc(s['country'])}</td>
           <td>{_esc(s['family'])}</td>
