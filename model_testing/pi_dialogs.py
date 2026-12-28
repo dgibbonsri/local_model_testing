@@ -1,4 +1,4 @@
-"""Windows of the Pi page: edit a server in models.json, and choose Pi's folders."""
+"""Windows of the Pi page: edit a server, set a context size, and choose Pi's folders."""
 from __future__ import annotations
 
 import os
@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 from . import pi, pi_places, ui
 
+CONTEXTS = (8192, 16384, 32768, 65536, 131072)
 KEYS = {pi.NO_TOKEN: "No token", pi.TOKEN: "Token", pi.VARIABLE: "Environment variable",
         pi.WRITTEN: "Exact text in models.json"}
 HINTS = {pi.NO_TOKEN: "For servers that don't ask for one.",
@@ -242,6 +243,43 @@ class ServerDialog(Dialog):
                 self.say(error)
             else:
                 self.destroy()
+
+
+class ContextDialog(Dialog):
+    """Ask how much a model may read at once, for Pi and Ollama together.
+
+    now, reads: what Pi and Ollama use at the moment, limit: the most the model can. None if not known.
+    """
+
+    def __init__(self, app, title, now, reads, limit, save):
+        super().__init__(app, title, (640, 360))
+        self.on_save, px = save, self.px
+        suggested = min(pi.CONTEXT, limit or pi.CONTEXT)
+        sizes = sorted({size for size in CONTEXTS if not limit or size <= limit} | {suggested, now or suggested})
+        ttk.Label(self.box, style="Muted.TLabel", wraplength=px(580), justify="left", text=(
+            "How much of a conversation the model can read at once. Pi's own instructions already take a lot, "
+            "so less than about 16,000 is tight. More takes more memory, so the model can get slower.")
+        ).pack(anchor="w", pady=(0, px(10)))
+        row = ttk.Frame(self.box, style="Plain.TFrame")
+        row.pack(anchor="w")
+        self.size = ttk.Combobox(row, values=[f"{size:,}" for size in sizes], width=10, state="readonly")
+        self.size.set(f"{now or suggested:,}")
+        self.size.bind("<<ComboboxSelected>>", lambda _e: self.size.selection_clear())
+        self.size.pack(side="left")
+        ttk.Label(row, text=f"tokens   ·   suggested: {suggested:,}", style="Muted.TLabel").pack(side="left", padx=px(8))
+        self.both = tk.BooleanVar(value=True)
+        ttk.Checkbutton(self.box, variable=self.both, text="Set it in Ollama too (recommended)").pack(
+            anchor="w", pady=(px(12), px(2)))
+        facts = [f"{who} {size:,}" for who, size in (("Pi sends up to", now), ("Ollama reads", reads)) if size]
+        ttk.Label(self.box, style="Muted.TLabel", wraplength=px(580), justify="left", text=(
+            "Otherwise Ollama may silently drop what doesn't fit. It then applies to every program that uses the "
+            "model, until the model is updated or installed again.")
+            + (f"\nNow: {', '.join(facts)}." if facts else "")).pack(anchor="w")
+
+    def save(self):
+        size, both = int(self.size.get().replace(",", "")), self.both.get()
+        self.destroy()
+        self.on_save(size, both)
 
 
 class FoldersDialog(Dialog):

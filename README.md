@@ -142,22 +142,22 @@ admin rights are needed:
 ## Pi
 The **Pi** page works on the Pi installation in `~/.pi/agent` (or `PI_CODING_AGENT_DIR`):
 
-- **Models** - add installed Ollama models to Pi's `models.json`, set their context size, remove
-  them, or choose the one Pi starts with. "Add to Pi" is also on **Models** > "Installed".
-- **Servers** - add, change or remove other servers in `models.json`, such as llama.cpp, LM Studio, vLLM
-  or one that needs a token: address, kind of API, token and models. "Get list from server" fills in the
-  models and context sizes. The token can be saved in the file, or stay in an environment variable that Pi
-  reads. These servers are only for Pi; benchmarks still use Ollama.
-- **Packages** and **Find packages** - search npm, install, update and remove packages. Packages
-  run with full access to your computer, so only install ones you trust.
-- **Check for updates** and **Update Pi**. If Pi is missing, the page offers **Install Pi**, which uses the
-  copy in the offline folder or else downloads one, and **Download for later**. Both are also under
-  **Models** > "Programs", for any kind of computer.
-
-- **Skills** and **Find skills** - search [skills.sh](https://skills.sh) or list every skill in a GitHub
-  repository, then install, update and remove them. Pi's own folder, the shared `~/.agents/skills` and
-  the skills inside packages are all shown. Only skills installed with this app can be updated by it.
-  Skills can tell Pi to run programs, so only install ones you trust.
+- **Models** > "Ollama" - add installed Ollama models to Pi's `models.json`, change their context size, remove
+  them, or choose the one Pi starts with. "Add to Pi" is also on **Models** > "Installed" of the app.
+- **Models** > "Other servers" - add, change or remove other servers in `models.json`, such as llama.cpp,
+  LM Studio, vLLM or one that needs a token: address, kind of API, token and models. "Get list from server"
+  fills in the models and context sizes. The token can be saved in the file, or stay in an environment
+  variable that Pi reads. These servers are only for Pi; benchmarks still use Ollama.
+- **Packages** - "Installed" updates and removes them, "Find new" searches npm and starts with the most used
+  ones. Packages run with full access to your computer, so only install ones you trust.
+- **Skills** - "Find new" searches [skills.sh](https://skills.sh) or lists every skill in a GitHub
+  repository. "Installed" shows Pi's own folder, the shared `~/.agents/skills` and the skills inside packages.
+  Only skills installed with this app can be updated by it. Skills can tell Pi to run programs, so only
+  install ones you trust.
+- **Update Pi** appears when there is a newer version. The page asks npm for the newest versions of Pi and your
+  packages once each time the app runs; **More** > "Check for updates" asks again. If Pi is missing, the page
+  offers **Install Pi**, which uses the copy in the offline folder or else downloads one, and **Download for
+  later**. Both are also under **Models** > "Programs", for any kind of computer.
 - **Offline folder** - save Pi, packages and skills for a computer without internet, and install them there.
   It is the same folder as for Ollama models, so there is one folder to copy:
   1. With internet: choose the other computer's type under "Save for", then **Save Pi**,
@@ -173,7 +173,7 @@ The **Pi** page works on the Pi installation in `~/.pi/agent` (or `PI_CODING_AGE
 
 ### Pi's folders
 If `PI_CODING_AGENT_DIR` (settings) or `PI_CODING_AGENT_SESSION_DIR` (chats) moves Pi's files, the app
-follows. **Change Pi's folders…** shows where each one is set and changes it: on Windows in your user
+follows. **More** > "Change Pi's folders…" shows where each one is set and changes it: on Windows in your user
 environment variables, elsewhere in your shell's startup file (such as `~/.bashrc`). It offers to copy
 your settings to a new, empty folder and leaves the originals. Pi itself stays where it is installed.
 Open a new terminal afterwards. A folder given only with `pi --agent-dir` can't be detected.
@@ -184,10 +184,11 @@ it as `.bak`. A `models.json` with comments in it is left alone.
 
 The context size in `models.json` only tells Pi how much it may send. Ollama decides how much a
 model really reads, and silently drops the rest. The page asks Ollama for the real number and warns
-when it is smaller than Pi's. **Fix context…** then stores Pi's number in those Ollama models (as
-`num_ctx`), without admin rights. It applies to every program that uses the model and to new
-benchmarks, until the model is updated or reinstalled. More context uses more memory, which can make
-models slower; to avoid that, lower Pi's number with **Set context**. To change all models at once,
+when it is smaller than Pi's. **Add to Pi** and **Change context…** therefore set the size in both places,
+unless you untick the box for Ollama. **Fix all contexts…** appears when some differ, and stores Pi's number
+in those Ollama models (as `num_ctx`), without admin rights. It applies to every program that uses the model
+and to new benchmarks, until the model is updated or reinstalled. More context uses more memory, which can
+make models slower; to avoid that, pick a smaller size with **Change context…**. To change all models at once,
 set `OLLAMA_CONTEXT_LENGTH` instead (**Tuning** > "Server settings").
 
 ## Release date and country

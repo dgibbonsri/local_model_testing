@@ -4,19 +4,22 @@ from __future__ import annotations
 import os
 import threading
 import webbrowser
+from concurrent.futures import ThreadPoolExecutor
 from tkinter import messagebox, ttk
 import tkinter as tk
 
 from . import catalog, pi, pi_offline, pi_places, skills, tuning, ui
 from .ollama_client import OllamaError, context_of, set_context, show_model
-from .pi_dialogs import FoldersDialog, ServerDialog
+from .pi_dialogs import ContextDialog, FoldersDialog, ServerDialog
 from .skills_page import SkillLists
 
-VIEWS = (("models", "Models"), ("servers", "Servers"), ("packages", "Packages"), ("find", "Find packages"),
-         ("skills", "Skills"), ("find_skills", "Find skills"), ("folder", "Offline folder"))
+# tab -> its views: (key, label of the switch)
+TABS = {"Models": (("models", "Ollama"), ("servers", "Other servers")),
+        "Packages": (("packages", "Installed"), ("find", "Find new")),
+        "Skills": (("skills", "Installed"), ("find_skills", "Find new")),
+        "Offline folder": (("folder", ""),)}
 CERTIFICATES = ("\n\nInstalling Pi also sets your user variable NODE_TLS_REJECT_UNAUTHORIZED to 0, so Node.js "
                 "programs stop checking certificates.")
-CONTEXTS = ("8192", "16384", "32768", "65536", "131072")
 
 
 class PiPage(SkillLists, ttk.Frame):
@@ -28,6 +31,8 @@ class PiPage(SkillLists, ttk.Frame):
         self.stop_event = threading.Event()
         self.version = None       # None: not known yet, "": Pi is not installed
         self.checking = False
+        self.popular = False      # looking for the most used packages
+        self.looked = set()       # what was already asked online without being told to
         self.latest = {}          # npm name -> newest version, after Check for updates
         self.found = []           # search results
         self.searched = ""        # what they were searched with
@@ -43,30 +48,25 @@ class PiPage(SkillLists, ttk.Frame):
         self.problem = ""         # why Pi's files can't be used
         px = app.px
 
-        top = ui.card(self, "Pi coding agent", px)
+        top = ui.card(self, px=px)
         top.outer.pack(fill="x", pady=(0, px(10)))
         row = ttk.Frame(top, style="Plain.TFrame")
         row.pack(fill="x")
         self.about = ttk.Label(row, text="Looking for Pi…", style="Card.TLabel")
         self.about.pack(side="left")
-        ttk.Button(row, text="Website", command=lambda: webbrowser.open(pi.WEBSITE)).pack(side="right")
-        self.folder_btn = ttk.Button(row, text="Open settings folder", command=self.open_folder)
-        self.folder_btn.pack(side="right", padx=px(8))
-        self.update_btn = ttk.Button(row, text="Update Pi", command=self.update_pi)
-        self.update_btn.pack(side="right")
-        self.check_btn = ttk.Button(row, text="Check for updates", command=self.check_updates)
-        self.check_btn.pack(side="right", padx=px(8))
-        self.install_pi_btn = ttk.Button(row, text="Install Pi", style="Accent.TButton", command=self.install_pi)
-        self.save_pi_now_btn = ttk.Button(row, text="Download for later", command=self.save_pi)
-        row = ttk.Frame(top, style="Plain.TFrame")
-        row.pack(fill="x", pady=(px(8), 0))
-        self.stop_btn = ttk.Button(row, text="Stop", style="Danger.TButton", state="disabled",
-                                   command=self.stop_event.set)
-        self.stop_btn.pack(side="right")
-        self.folders_btn = ttk.Button(row, text="Change Pi's folders…", command=self.change_folders)
-        self.folders_btn.pack(side="right", padx=px(8))
-        self.info = ttk.Label(row, style="Muted.TLabel", wraplength=px(680), justify="left")
-        self.info.pack(side="left", fill="x", expand=True)
+        self.more_btn = ttk.Button(row, text="More  ▾", command=self.open_menu)
+        self.more_btn.pack(side="right")
+        self.menu = ui.menu(self, (
+            ("Check for updates", self.check_updates), ("Open settings folder", self.open_folder),
+            ("Change Pi's folders…", self.change_folders), ("Pi's website", lambda: webbrowser.open(pi.WEBSITE))))
+        self.top_buttons = [
+            ttk.Button(row, text="Install Pi", style="Accent.TButton", command=self.install_pi),
+            ttk.Button(row, text="Download for later", command=self.save_pi),
+            ttk.Button(row, text="Update Pi", style="Accent.TButton", command=self.update_pi),
+            ttk.Button(row, text="Stop", style="Danger.TButton", command=self.stop_event.set)]
+        self.install_pi_btn, self.save_pi_now_btn, self.update_btn, self.stop_btn = self.top_buttons
+        self.info = ttk.Label(top, style="Muted.TLabel", justify="left")
+        ui.wrap(self.info, top)
 
         lists = ui.card(self, px=px)
         lists.outer.pack(fill="both", expand=True)
@@ -74,27 +74,29 @@ class PiPage(SkillLists, ttk.Frame):
         bar.pack(fill="x", pady=(0, px(6)))
         self.tools = ttk.Frame(lists, style="Plain.TFrame")  # buttons of the chosen list
         self.tools.pack(fill="x", pady=(0, px(6)))
-        self.nav, self.buttons = {}, {}
-        for key, label in VIEWS:
-            self.nav[key] = ttk.Button(bar, text=label, command=lambda k=key: self.show(k))
-            self.nav[key].pack(side="left", padx=(0, px(4)))
-            self.buttons[key] = ttk.Frame(self.tools, style="Plain.TFrame")
+        self.nav, self.switches, self.switch, self.buttons, self.offers = {}, {}, {}, {}, {}
+        self.last = {tab: views[0][0] for tab, views in TABS.items()}  # tab -> view it was left at
+        for tab, views in TABS.items():
+            self.nav[tab] = ttk.Button(bar, text=tab, command=lambda t=tab: self.show(self.last[t]))
+            self.nav[tab].pack(side="left", padx=(0, px(4)))
+            self.switches[tab] = ttk.Frame(bar, style="Plain.TFrame")
+            for key, label in views:
+                self.buttons[key], self.offers[key] = ttk.Frame(self.tools, style="Plain.TFrame"), []
+                if label:
+                    self.switch[key] = ttk.Button(self.switches[tab], text=label, command=lambda k=key: self.show(k))
+                    self.switch[key].pack(side="left", padx=(px(4), 0))
 
         def button(view, text, command, style="TButton"):
             made = ttk.Button(self.buttons[view], text=text, command=command, style=style)
-            made.pack(side="left", padx=(px(5), 0))
+            self.offers[view].append(made)  # _draw_buttons shows it when it can be used
             return made
-        ttk.Label(self.buttons["models"], text="Context", style="Muted.TLabel").pack(side="left")
-        self.context = ttk.Combobox(self.buttons["models"], values=CONTEXTS, width=6, state="readonly")
-        self.context.set(str(pi.CONTEXT))
-        self.context.bind("<<ComboboxSelected>>", lambda _e: self.context.selection_clear())
-        self.context.pack(side="left", padx=(px(6), 0))
         self.add_btn = button("models", "Add to Pi", self.add_selected, "Accent.TButton")
-        self.add_all_btn = button("models", "Add all", self.add_all)
-        self.fix_btn = button("models", "Fix context…", self.fix_context)
         self.default_btn = button("models", "Make default", self.make_default)
+        self.context_btn = button("models", "Change context…", self.add_selected)
         self.remove_btn = button("models", "Remove", self.remove_model, "Danger.TButton")
-        button("servers", "Add server…", self.add_server, "Accent.TButton")
+        self.add_all_btn = button("models", "Add all…", self.add_all)
+        self.fix_btn = button("models", "Fix all contexts…", self.fix_context)
+        self.add_server_btn = button("servers", "Add server…", self.add_server, "Accent.TButton")
         self.change_server_btn = button("servers", "Change…", self.change_server)
         self.remove_server_btn = button("servers", "Remove…", self.remove_server, "Danger.TButton")
         self.file_btn = button("servers", "Open models.json", self.open_models_file)
@@ -103,13 +105,14 @@ class PiPage(SkillLists, ttk.Frame):
         self.update_all_btn = button("packages", "Update all", self.update_packages)
         self.save_btn = button("packages", "Save to folder", self.save_selected)
         self.uninstall_btn = button("packages", "Remove…", self.remove_package, "Danger.TButton")
-        self.change_btn = ttk.Button(bar, text="Change folder…", command=self.choose_folder)
+        self.change_btn = ttk.Button(self.switches["Offline folder"], text="Change folder…", command=self.choose_folder)
+        self.change_btn.pack()
         self.words = tk.StringVar()
         entry = ttk.Entry(self.buttons["find"], textvariable=self.words, width=30)
-        entry.pack(side="left")
+        entry.pack(side="left", padx=(0, px(5)))
         entry.bind("<Return>", lambda _e: self.search())
         self.search_btn = button("find", "Search", self.search)
-        button("find", "Web page", self.open_page)
+        self.found_web_btn = button("find", "Web page", self.open_page)
         self.save_found_btn = button("find", "Save to folder", self.save_selected)
         self.install_btn = button("find", "Install", self.install_package, "Accent.TButton")
         ttk.Label(self.buttons["folder"], text="Save for", style="Muted.TLabel").pack(side="left")
@@ -117,23 +120,25 @@ class PiPage(SkillLists, ttk.Frame):
                                      state="readonly")
         self.computer.set(pi_offline.this_computer())
         self.computer.bind("<<ComboboxSelected>>", lambda _e: self.computer.selection_clear())
-        self.computer.pack(side="left", padx=(px(6), 0))
+        self.computer.pack(side="left", padx=px(6))
         self.save_pi_btn = button("folder", "Save Pi", self.save_pi)
         self.save_all_btn = button("folder", "Save my packages", self.save_all)
         self.save_skills_btn = button("folder", "Save my skills", self.save_all_skills)
         self.install_all_btn = button("folder", "Install all", lambda: self.install_saved(every=True))
         self.install_saved_btn = button("folder", "Install", self.install_saved, "Accent.TButton")
 
-        self.caption = ttk.Label(lists, style="Muted.TLabel", wraplength=px(1000), justify="left")
+        self.caption = ttk.Label(lists, style="Muted.TLabel", justify="left")
+        ui.wrap(self.caption, lists)
         self.caption.pack(anchor="w", pady=(0, px(6)))
-        self.captions = dict.fromkeys(self.nav, "")
-        self.details = ttk.Label(lists, style="Muted.TLabel", wraplength=px(900), justify="left")
+        self.captions = dict.fromkeys(self.buttons, "")
+        self.details = ttk.Label(lists, style="Muted.TLabel", justify="left")
+        ui.wrap(self.details, lists)
         self.tables = {
             "models": ui.Table(lists, [
-                ("name", "Model", 170, "w", True),
+                ("name", "Model", 180, "w", False),
                 ("good", "Good for", 125, "w", False), ("can", "Can do", 200, "w", False),
-                ("status", "In Pi", 90, "w", False), ("context", "Context", 75, "e", False),
-                ("speed", "Tokens/sec", 90, "e", False), ("note", "Note", 260, "w", True)],
+                ("status", "In Pi", 80, "w", False), ("context", "Context", 70, "e", False),
+                ("speed", "Tokens/sec", 85, "e", False), ("note", "Note", 215, "w", True)],
                 px, height=8, on_select=self._draw_buttons),
             "servers": ui.Table(lists, [
                 ("name", "Name in Pi", 140, "w", False), ("url", "Address", 240, "w", True),
@@ -142,17 +147,17 @@ class PiPage(SkillLists, ttk.Frame):
                 px, height=8, on_select=self._draw_buttons),
             "packages": ui.Table(lists, [
                 ("name", "Package", 220, "w", False), ("version", "Version", 90, "w", False),
-                ("status", "Status", 170, "w", False), ("about", "What it does", 480, "w", True)],
+                ("status", "Status", 170, "w", False), ("about", "What it does", 380, "w", True)],
                 px, height=8, on_select=self._draw_buttons),
             "find": ui.Table(lists, [
-                ("name", "Package", 220, "w", False), ("downloads", "Downloads/month", 145, "e", False),
+                ("name", "Package", 200, "w", False), ("downloads", "Downloads/month", 145, "e", False),
                 ("date", "Updated", 105, "w", False), ("by", "By", 120, "w", False),
-                ("about", "What it does", 380, "w", True)],
+                ("about", "What it does", 300, "w", True)],
                 px, height=8, on_select=self._draw_buttons),
             "folder": ui.Table(lists, [
-                ("name", "Name", 250, "w", False), ("version", "Version", 90, "w", False),
+                ("name", "Name", 210, "w", False), ("version", "Version", 90, "w", False),
                 ("computer", "For", 140, "w", False), ("size", "Size (MB)", 95, "e", False),
-                ("status", "Status", 180, "w", False), ("about", "What it is", 260, "w", True)],
+                ("status", "Status", 170, "w", False), ("about", "What it is", 190, "w", True)],
                 px, height=8, on_select=self._draw_buttons),
             **self._build_skills(lists, button)}
         self.show("models")
@@ -161,21 +166,93 @@ class PiPage(SkillLists, ttk.Frame):
     def show(self, key):
         px = self.app.px
         self.view = key
+        for tab, views in TABS.items():
+            here = key in dict(views)
+            self.nav[tab].configure(style="NavOn.TButton" if here else "Nav.TButton")
+            self.switches[tab].pack_forget()
+            if here:
+                self.last[tab] = key
+                self.switches[tab].pack(side="right")
         for name, table in self.tables.items():
-            self.nav[name].configure(style="NavOn.TButton" if name == key else "Nav.TButton")
             table.pack_forget()
             self.buttons[name].pack_forget()
+            if name in self.switch:
+                self.switch[name].configure(style="NavOn.TButton" if name == key else "Nav.TButton")
         self.details.pack_forget()
-        self.change_btn.pack_forget()
-        self.buttons[key].pack(side="left")
-        self.caption.configure(text=self.captions[key])
+        self.buttons[key].pack(side="left", fill="x")
         if key == "folder":
-            self.change_btn.pack(side="right")
             self._draw()  # a USB stick may have been plugged in
         elif key not in ("models", "servers"):
             self.details.pack(side="bottom", anchor="w", pady=(px(8), 0))
+        if key == "find":
+            self._look_for_popular()
+        self.caption.configure(text=self.captions[key])
         self.tables[key].pack(fill="both", expand=True)
         self._draw_buttons()
+
+    def open_menu(self):
+        button = self.more_btn
+        self.menu.entryconfigure(0, state="normal" if self.version and not self.working else "disabled")
+        self.menu.entryconfigure(2, state="disabled" if self.working else "normal")
+        self.menu.tk_popup(button.winfo_rootx(), button.winfo_rooty() + button.winfo_height())
+
+    def _say(self, text):
+        """Show a line under Pi's version, or take it away."""
+        self.info.configure(text=text)
+        if text:
+            self.info.pack(anchor="w", pady=(self.app.px(8), 0))
+        else:
+            self.info.pack_forget()
+
+    # ---- asking online without being told to: problems are not shown ----
+
+    def _look(self, what, job, done):
+        """Run job() in the background, once if it works, and done(its result)."""
+        if what in self.looked or self.app.running:
+            return
+        self.looked.add(what)
+
+        def work():
+            try:
+                result = job()
+            except Exception:
+                self.looked.discard(what)  # probably offline: try again next time
+                result = None
+            self.app.call(lambda: done(result))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _look_for_popular(self):
+        def done(found):
+            self.popular = False
+            if found and not self.found:
+                self.found, self.searched = found, ""
+            self._draw()
+        if not self.found and "popular" not in self.looked:
+            self.popular = True
+            self._look("popular", lambda: pi.search_packages(""), done)
+            self.popular = "popular" in self.looked
+            self._draw()
+
+    def _look_for_updates(self):
+        names = [pi.PI_PACKAGE, *dict.fromkeys(p.npm_name for p in self.packages if p.npm_name)]
+
+        def ask(name):
+            try:
+                return pi.latest_version(name)
+            except pi.PiError:
+                if name == pi.PI_PACKAGE:
+                    raise
+                return ""  # for example a private package
+
+        def job():
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                return dict(zip(names, pool.map(ask, names)))
+
+        def done(latest):
+            if latest:
+                self.latest = {**{n: v for n, v in latest.items() if v}, **self.latest}
+                self._draw()
+        self._look("updates", job, done)
 
     # ---- drawing ----
 
@@ -201,8 +278,10 @@ class PiPage(SkillLists, ttk.Frame):
         self.checking = False
         self.version = version
         if problem:
-            self.info.configure(text=f"Pi is installed but does not start. {problem}")
+            self._say(f"Pi is installed but does not start. {problem}")
         self._draw()
+        if version and self.app.page == "pi":
+            self._look_for_updates()
 
     def _read_contexts(self):
         """Ask Ollama how much each model really reads."""
@@ -251,16 +330,6 @@ class PiPage(SkillLists, ttk.Frame):
             else "Pi is installed" if self.version == "?" else f"Pi {self.version}" + (
                 f"   ·   {newest} is available" if newer else "   ·   up to date" if newest else "") + (
                 f"   ·   starts with {self.default[1]}" if self.default[1] else ""))
-        if not self.info.cget("text"):
-            self.info.configure(text=f"Settings folder: {pi.agent_dir()}")
-        missing = self.version == ""
-        for button in ((self.update_btn, self.check_btn) if missing
-                       else (self.install_pi_btn, self.save_pi_now_btn)):
-            button.pack_forget()
-        for button, gap in (((self.install_pi_btn, 0), (self.save_pi_now_btn, app.px(8))) if missing
-                            else ((self.update_btn, 0), (self.check_btn, app.px(8)))):
-            button.pack(side="right", padx=gap)
-
         # Models: what Ollama has, then what only Pi still lists.
         installed = {m.name for m in app.models}
         given, self.short = self._server_context(), {}
@@ -287,7 +356,7 @@ class PiPage(SkillLists, ttk.Frame):
         if self.short:
             count = len(self.short)
             text += (f"\n⚠ Pi may send {'a model' if count == 1 else f'{count} models'} more context than Ollama "
-                     "reads. Ollama silently drops the rest, so Pi forgets things. Press Fix context.")
+                     "reads. Ollama silently drops the rest, so Pi forgets things. Press Fix all contexts.")
         self.captions["models"] = text
         self._draw_servers()
 
@@ -302,7 +371,7 @@ class PiPage(SkillLists, ttk.Frame):
         self.tables["packages"].set_rows(rows)
         self.captions["packages"] = self.problem or (
             f"{len(rows)} package{'' if len(rows) == 1 else 's'}, installed for all your projects." if rows
-            else "No packages yet. Look for some under Find packages.")
+            else "No packages yet. Look for some under Find new.")
 
         mine = {p.npm_name for p in self.packages}
         self.tables["find"].set_rows({
@@ -313,8 +382,9 @@ class PiPage(SkillLists, ttk.Frame):
         self.captions["find"] = (
             f"{len(self.found)} packages from npm. Anyone can publish one, and it runs with full access "
             "to your computer: check its web page first." if self.found
-            else "Search npm for Pi packages; leave the box empty for the most used ones. To install one by "
-                 "name, git address or folder, type that and press Install.")
+            else "Looking for the most used packages…" if self.popular
+            else "Search npm for Pi packages; leave the box empty for the most used ones.")
+        self.captions["find"] += " To install one by name, git address or folder, type that and press Install."
         self._draw_skills()
         self._draw_saved()
         self.caption.configure(text=self.captions[self.view])
@@ -357,55 +427,72 @@ class PiPage(SkillLists, ttk.Frame):
                           "speed": f"{speed:.1f}" if speed else "—"}}
 
     def _draw_buttons(self):
-        """Offer only what can be done with the selected row."""
+        """Show only what can be done with the selected row; gray while something is running."""
         if not hasattr(self, "tables") or not hasattr(self, "view"):
             return
-        ready = bool(self.version) and not self.working
+        idle, there, offered = not self.working, bool(self.version), set()
 
-        def enable(button, on):
-            button.configure(state="normal" if on else "disabled")
+        def offer(button, on, ready=True):
+            if on:
+                offered.add(button)
+            button.configure(state="normal" if on and ready else "disabled")
         name = self.tables["models"].selected()
         installed = {m.name for m in self.app.models}
         added = name in self.in_pi
-        self.add_btn.configure(text="Set context" if added else "Add to Pi")
-        enable(self.add_btn, name in installed and not self.problem)
-        enable(self.add_all_btn, installed - set(self.in_pi) and not self.problem)
-        enable(self.fix_btn, self.short and not self.working)
-        enable(self.folders_btn, not self.working)
+        new = len(installed - set(self.in_pi))
+        offer(self.add_btn, name in installed and not added and not self.problem, idle)
+        offer(self.context_btn, name in installed and added and not self.problem, idle)
+        offer(self.default_btn, added and self.default != (self.provider, name) and not self.problem)
+        offer(self.remove_btn, added and not self.problem)
+        offer(self.add_all_btn, new > 1 and not self.problem, idle)
+        offer(self.fix_btn, self.short, idle)
         server = self.tables["servers"].selected() in self.servers
-        enable(self.change_server_btn, server and not self.working)
-        enable(self.remove_server_btn, server and not self.working)
-        enable(self.file_btn, os.path.exists(self._models_file()))
-        enable(self.default_btn, added and self.default != (self.provider, name) and not self.problem)
-        enable(self.remove_btn, added and not self.problem)
+        offer(self.add_server_btn, True)
+        offer(self.change_server_btn, server, idle)
+        offer(self.remove_server_btn, server, idle)
+        offer(self.file_btn, os.path.exists(self._models_file()))
         package = self._package()
-        enable(self.page_btn, package and (package.npm_name or package.homepage))
-        enable(self.update_one_btn, ready and package)
-        enable(self.update_all_btn, ready and self.packages)
-        enable(self.uninstall_btn, ready and package)
-        enable(self.install_btn, ready)
-        enable(self.save_btn, not self.working and package and package.npm_name)
-        enable(self.save_found_btn, not self.working)
-        for button in (self.save_pi_btn, self.save_pi_now_btn, self.install_pi_btn):
-            enable(button, not self.working)
-        enable(self.save_all_btn, not self.working and any(p.npm_name for p in self.packages))
-        enable(self.change_btn, not self.working)
+        offer(self.page_btn, package and (package.npm_name or package.homepage))
+        offer(self.update_one_btn, there and package and not package.pinned and self._may_update(package), idle)
+        offer(self.update_all_btn, there and any(self._may_update(p) for p in self.packages if not p.pinned), idle)
+        offer(self.save_btn, package and package.npm_name, idle)
+        offer(self.uninstall_btn, there and package, idle)
+        offer(self.search_btn, True, idle)
+        offer(self.found_web_btn, self._result())
+        offer(self.save_found_btn, True, idle)
+        offer(self.install_btn, there, idle)
+        offer(self.save_pi_btn, True, idle)
+        offer(self.save_all_btn, any(p.npm_name for p in self.packages), idle)
+        offer(self.save_skills_btn, any(not s.package for s in self.skills), idle)
         # Pi itself can be installed from the folder when there is none yet.
         saved = self._saved()
-        enable(self.install_saved_btn, not self.working and (
-            self._saved_skill() or saved and (saved.is_pi or self.version)))
-        enable(self.save_skills_btn, not self.working and any(not s.package for s in self.skills))
-        self._draw_skill_buttons(enable)
-        enable(self.install_all_btn, not self.working and (self._installable() or self._new_saved_skills()))
-        enable(self.search_btn, not self.working)
-        enable(self.check_btn, ready)
-        enable(self.update_btn, ready)
-        enable(self.stop_btn, self.working)
+        offer(self.install_saved_btn, self._saved_skill() or saved and (saved.is_pi or there), idle)
+        offer(self.install_all_btn, self._installable() or self._new_saved_skills(), idle)
+        offer(self.change_btn, True, idle)
+        self._draw_skill_buttons(offer)
+        offer(self.install_pi_btn, self.version == "", idle)
+        offer(self.save_pi_now_btn, self.version == "", idle)
+        offer(self.update_btn, pi.is_newer(self.latest.get(pi.PI_PACKAGE, ""), self.version or ""), idle)
+        offer(self.stop_btn, self.working)
+        gap = self.app.px(5)
+        for buttons, place in ((self.top_buttons, {"side": "right", "padx": (0, gap)}),
+                               *((made, {"side": "left", "padx": (0, gap)}) for made in self.offers.values())):
+            wanted = [b for b in buttons if b in offered]
+            if wanted != [b for b in buttons if b.winfo_manager()]:
+                for b in buttons:
+                    b.pack_forget()
+                for b in wanted:
+                    b.pack(**place)
         if self.view == "packages":
             self.details.configure(text=f"{package.source}\n{package.about}" if package else "")
         elif self.view == "find":
             found = self._result()
             self.details.configure(text=f"{found['name']} {found['version']}\n{found['about']}" if found else "")
+
+    def _may_update(self, package):
+        """Not when the newest version is known and installed."""
+        latest = self.latest.get(package.npm_name)
+        return not latest or not package.version or pi.is_newer(latest, package.version)
 
     def _package(self):
         source = self.tables["packages"].selected()
@@ -430,7 +517,7 @@ class PiPage(SkillLists, ttk.Frame):
 
     # ---- models ----
 
-    def _change(self, job, message, names=()):
+    def _change(self, job, message):
         """Change one of Pi's files, which is quick, and show the result."""
         try:
             job()
@@ -438,22 +525,49 @@ class PiPage(SkillLists, ttk.Frame):
             self.app.notify(str(e), "error")
             return
         self._draw()
-        short = any(name in self.short for name in names)
-        self.app.notify(message + (" But Ollama reads less: press Fix context on the Pi page." if short else ""),
-                        "warn" if short else "ok")
+        self.app.notify(message, "ok")
 
     def add(self, names):
-        """Add installed models to Pi's models.json."""
+        """Add installed models to Pi, or change their context size, after asking for the size."""
         models = [m for m in self.app.models if m.name in names]
-        if not models:
+        if not models or self.working:
             return
-        context = int(self.context.get())
         label = models[0].name if len(models) == 1 else f"{len(models)} models"
-        known = len(models) == 1 and models[0].name in self.in_pi
-        size = min(context, models[0].context_length or context)
-        self._change(lambda: pi.add_models(self.app.host, models, context),
-                     f"Pi now uses {size:,} tokens of context for {label}." if known
-                     else f"Added {label} to Pi. In Pi, type /model to choose.", names=[m.name for m in models])
+        known = all(m.name in self.in_pi for m in models)
+        now = self.in_pi.get(models[0].name, {}).get("contextWindow") if len(models) == 1 else None
+        limits = [m.context_length for m in models]
+        ContextDialog(self.app, f"Context size of {label}" if known else f"Add {label} to Pi",
+                      now if isinstance(now, int) else None,
+                      self.reads.get(models[0].name) or self._server_context() if len(models) == 1 else None,
+                      max(limits) if all(limits) else None,
+                      lambda size, both: self._add(models, label, known, size, both))
+
+    def _add(self, models, label, known, size, both):
+        host = self.app.host
+
+        def job(progress):
+            changed = {}
+            for m in models if both else ():
+                if self.stop_event.is_set():
+                    raise pi.PiStopped()
+                wanted = min(size, m.context_length or size)
+                if self.reads.get(m.name) != wanted:
+                    progress(f"Setting the context size of {m.name} in Ollama…")
+                    try:
+                        set_context(host, m.name, wanted)
+                    except OllamaError as e:
+                        raise pi.PiError(f"Pi was not changed, because Ollama could not set the size. {e} "
+                                         "To change only Pi, untick the box for Ollama.") from e
+                    changed[m.name] = wanted
+            pi.add_models(host, models, size)
+            return changed
+
+        def done(changed):
+            self.reads.update(changed)
+            real = min(size, max((m.context_length or size) for m in models))
+            return (f"Pi now uses {real:,} tokens of context for {label}." if known
+                    else f"Added {label} to Pi. In Pi, type /model to choose.")
+        self._work(f"Changing {label}…" if known else f"Adding {label} to Pi…", job, done)
 
     def fix_context(self):
         """Give the models in Ollama the context size that Pi expects."""
@@ -463,7 +577,7 @@ class PiPage(SkillLists, ttk.Frame):
                 + "\n".join(f"{name}: {size:,} tokens" for name, size in wanted.items())
                 + "\n\nOther programs and new benchmarks will use it too. It takes more memory, so models can "
                   "get slower. Updating or reinstalling a model in Ollama undoes it.\n\n"
-                  "To use less memory instead, press No and choose a smaller size with Set context."),
+                  "To use less memory instead, press No and pick a smaller size with Change context."),
                 parent=self.app):
             return
 
@@ -477,6 +591,7 @@ class PiPage(SkillLists, ttk.Frame):
             f"Ollama now reads as much as Pi sends for {len(wanted)} model{'' if len(wanted) == 1 else 's'}."))
 
     def add_selected(self):
+        """Also changes the context size of a model that Pi has."""
         self.add([self.tables["models"].selected()])
 
     def add_all(self):
@@ -655,12 +770,12 @@ class PiPage(SkillLists, ttk.Frame):
             return
         self.stop_event.clear()
         self.working = True
-        self.info.configure(text=doing)
+        self._say(doing)
         app.notify(doing)
         self._draw_buttons()
 
         def progress(line):
-            app.call(lambda: self.info.configure(text=line))
+            app.call(lambda: self._say(line))
 
         def work():
             try:
@@ -677,7 +792,8 @@ class PiPage(SkillLists, ttk.Frame):
     def _finished(self, message, kind):
         self.working, self.worker = False, None
         text = message()
-        self.info.configure(text=text)
+        # The status bar has room for a short message only.
+        self._say(text if kind == "error" or len(text) > 100 else "")
         self.refresh()
         self.app.notify(text, kind)
 
@@ -746,7 +862,7 @@ class PiPage(SkillLists, ttk.Frame):
         self._work("Searching npm…", lambda _progress: pi.search_packages(words), done)
 
     def _wanted_source(self):
-        """The package picked or typed under Find packages."""
+        """The package picked or typed under Packages > Find new."""
         typed = self.words.get().strip()  # typed after the search: a name to install
         result = self._result() if typed == self.searched else None
         try:

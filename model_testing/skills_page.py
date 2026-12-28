@@ -14,7 +14,7 @@ def short(text, most=280):
 
 
 class SkillLists:
-    """Part of PiPage: its Skills and Find skills lists, and skills in the offline folder."""
+    """Part of PiPage: its lists of installed and found skills, and skills in the offline folder."""
 
     def _build_skills(self, lists, button):
         px = self.app.px
@@ -28,7 +28,7 @@ class SkillLists:
         self.skill_remove_btn = button("skills", "Remove…", self.remove_skill, "Danger.TButton")
         self.skill_words = tk.StringVar()
         entry = ttk.Entry(self.buttons["find_skills"], textvariable=self.skill_words, width=30)
-        entry.pack(side="left")
+        entry.pack(side="left", padx=(0, px(5)))
         entry.bind("<Return>", lambda _e: self.search_skills())
         self.skill_search_btn = button("find_skills", "Search", self.search_skills)
         self.found_page_btn = button("find_skills", "Web page", self.open_skill)
@@ -37,12 +37,12 @@ class SkillLists:
         return {
             "skills": ui.Table(lists, [
                 ("name", "Skill", 200, "w", False), ("source", "From", 230, "w", False),
-                ("status", "Status", 170, "w", False), ("about", "What it does", 360, "w", True)],
+                ("status", "Status", 170, "w", False), ("about", "What it does", 300, "w", True)],
                 px, height=8, on_select=self._draw_buttons),
             "find_skills": ui.Table(lists, [
                 ("name", "Skill", 220, "w", False), ("repo", "GitHub repository", 250, "w", False),
                 ("installs", "Installs", 100, "e", False), ("status", "Status", 110, "w", False),
-                ("about", "What it does", 280, "w", True)],
+                ("about", "What it does", 230, "w", True)],
                 px, height=8, on_select=self._draw_buttons)}
 
     # ---- drawing ----
@@ -67,7 +67,7 @@ class SkillLists:
         self.captions["skills"] = problem or (
             f"{own} skills of your own and {len(self.skills) - own} from packages. Pi picks the right one by "
             "itself; type /skill:name in Pi to force one." if rows
-            else "No skills yet. Look for some under Find skills.")
+            else "No skills yet. Look for some under Find new.")
         self.tables["find_skills"].set_rows({
             "id": f["id"], "sort": {"installs": f["installs"]}, "cells": {
                 "name": f["name"], "repo": f["repo"], "about": f["about"] or "See its web page",
@@ -91,18 +91,19 @@ class SkillLists:
                 else "Installed" if skills.contents(have.folder) == skills.contents(s.folder)
                 else "Yours is different"}}
 
-    def _draw_skill_buttons(self, enable):
-        skill, found, free = self._skill(), self._found_skill(), not self.working
-        enable(self.skill_page_btn, skill and skill.repo)
-        enable(self.skill_open_btn, skill)
-        enable(self.skill_update_btn, free and skill and self._updatable(skill))
-        enable(self.skill_update_all_btn, free and any(map(self._updatable, self.skills)))
-        enable(self.skill_save_btn, free and skill and not skill.package)
-        enable(self.skill_remove_btn, free and skill and not skill.package)
-        enable(self.skill_search_btn, free)
-        enable(self.found_page_btn, found)
-        enable(self.found_save_btn, free and found)
-        enable(self.found_install_btn, free and found)
+    def _draw_skill_buttons(self, offer):
+        skill, found, idle = self._skill(), self._found_skill(), not self.working
+        own = skill and not skill.package
+        offer(self.skill_page_btn, skill and skill.repo)
+        offer(self.skill_open_btn, skill)
+        offer(self.skill_update_btn, skill and self._updatable(skill), idle)
+        offer(self.skill_update_all_btn, sum(map(self._updatable, self.skills)) > 1, idle)
+        offer(self.skill_save_btn, own, idle)
+        offer(self.skill_remove_btn, own, idle)
+        offer(self.skill_search_btn, True, idle)
+        offer(self.found_page_btn, found)
+        offer(self.found_save_btn, found, idle)
+        offer(self.found_install_btn, found, idle)
         if self.view == "skills":
             text = f"{skill.folder}\n{short(skill.about)}" + (f"\nNeeds: {short(skill.needs, 120)}" if skill.needs else "") if skill else ""
             if skill and not skill.package and not self._updatable(skill):

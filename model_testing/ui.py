@@ -148,6 +148,20 @@ def card(parent, title: str | None = None, px=int) -> ttk.Frame:
     return inner
 
 
+def wrap(label: ttk.Label, container) -> None:
+    """Break the label's lines where the container ends."""
+    container.bind("<Configure>", lambda e: label.configure(wraplength=max(100, e.width - 4)), add="+")
+
+
+def menu(parent, entries) -> tk.Menu:
+    """A pop-up menu from (label, command) pairs."""
+    made = tk.Menu(parent, tearoff=False, background=CARD2, foreground=TEXT, activebackground=SELECT,
+                   activeforeground=TEXT, disabledforeground=MUTED, borderwidth=1, relief="flat")
+    for label, command in entries:
+        made.add_command(label=label, command=command)
+    return made
+
+
 def text_box(parent, root, height=6, mono=False) -> tk.Text:
     """Read-only dark text area with a scrollbar and a few text styles."""
     frame = ttk.Frame(parent, style="Plain.TFrame")
