@@ -53,6 +53,10 @@ python -m model_testing [--host URL] [--runs N] [--timeout SEC]
 - `model_testing/smartness_tests.py` — questions, checks and `TEST_VERSION`.
 - `model_testing/long_input.py` — the long prompt.
 - `model_testing/insights.py` — noise threshold and best model per job.
+- `model_testing/catalog.py` — recommended models and the speed to expect from them.
+- `model_testing/offline.py` — download models to a folder in the layout of Ollama's own
+  store; install by serving that folder to Ollama as a library on 127.0.0.1, then
+  renaming the result. Needs no admin rights and gives the same model ID as online.
 - `model_testing/autotune.py` — search for the fastest settings.
 - `model_testing/tuning.py` — hardware detection, recommendations, saved settings.
 - `launcher.py`, `ui.py`, `models_page.py`, `autotune_dialog.py` — desktop app.

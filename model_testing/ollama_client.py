@@ -198,40 +198,76 @@ def full_name(name: str) -> str:
     return name if ":" in name.rsplit("/", 1)[-1] else f"{name}:latest"
 
 
-def download_size(name: str, timeout: float = 15.0) -> int | None:
+REGISTRY = "https://registry.ollama.ai"
+
+
+def library_path(name: str) -> tuple[str, str]:
+    """("library/qwen3.5", "4b") for "qwen3.5:4b". Raises OllamaError for other registries."""
+    path, tag = full_name(name).rsplit(":", 1)
+    parts = path.split("/")
+    if len(parts) == 1:
+        parts.insert(0, "library")
+    # A dot in the first part of several means a website, such as hf.co/org/model.
+    if len(parts) != 2 or "." in parts[0]:
+        raise OllamaError(f"{name} is not in the Ollama library.")
+    return "/".join(parts), tag
+
+
+def fetch_manifest(name: str, timeout: float = 15.0) -> bytes:
+    """The library's list of files for a model. Raises OllamaError if there is no such model."""
+    path, tag = library_path(name)
+    req = urllib.request.Request(
+        f"{REGISTRY}/v2/{path}/manifests/{tag}",
+        headers={"Accept": "application/vnd.docker.distribution.manifest.v2+json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.read()
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            raise OllamaError(f"There is no model called {name} in the Ollama library.") from e
+        raise
+
+
+def download_size(name: str) -> int | None:
     """Bytes to download for a model in the Ollama library, or None if that can't be read.
 
     Raises OllamaError if the library says there is no such model.
     """
-    path, tag = full_name(name).rsplit(":", 1)
-    parts = path.split("/")
-    if len(parts) > 1 and "." in parts[0]:
-        return None  # another registry, such as hf.co (but "qwen3.5" is just a name)
-    if len(parts) == 1:
-        parts.insert(0, "library")
-    url = f"https://registry.ollama.ai/v2/{'/'.join(parts)}/manifests/{tag}"
-    req = urllib.request.Request(
-        url, headers={"Accept": "application/vnd.docker.distribution.manifest.v2+json"})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            layers = json.load(resp).get("layers") or []
+        library_path(name)
+    except OllamaError:
+        return None  # another registry, which Ollama itself may still be able to use
+    try:
+        layers = json.loads(fetch_manifest(name)).get("layers") or []
         return sum(int(layer.get("size") or 0) for layer in layers) or None
-    except urllib.error.HTTPError as e:
-        if e.code == 404:
-            raise OllamaError(f"There is no model called {name} in the Ollama library.") from e
-        return None
     except (OSError, ValueError, AttributeError, http.client.HTTPException):
         return None
 
 
+def server_version(host: str) -> str:
+    """Version of the Ollama server, or "" if unknown."""
+    try:
+        body, _ = _request_json("GET", f"{host}/api/version", timeout=10)
+        return str(json.loads(body).get("version") or "")
+    except (OllamaError, OSError, ValueError, AttributeError):
+        return ""
+
+
+def too_old(version: str, required: str) -> bool:
+    """Is an Ollama version older than a model requires? False if either is unknown."""
+    have, need = ([int(n) for n in re.findall(r"\d+", v.split("-")[0])] for v in (version, required))
+    return bool(have and need) and have < need
+
+
 def pull_model(host: str, name: str, on_progress=None, should_stop=None,
-               timeout: float = 600.0) -> None:
+               timeout: float = 600.0, insecure: bool = False) -> None:
     """Download a model. `on_progress(status, done_bytes, total_bytes)` is called often.
 
     Stopping raises Cancelled; Ollama keeps what it has and resumes next time.
     """
     req = urllib.request.Request(f"{host}/api/pull", method="POST",
-                                 data=json.dumps({"model": name, "stream": True}).encode("utf-8"),
+                                 data=json.dumps(
+                                     {"model": name, "stream": True, "insecure": insecure}).encode("utf-8"),
                                  headers={"Content-Type": "application/json"})
     layers: dict[str, tuple[int, int]] = {}
     status = ""

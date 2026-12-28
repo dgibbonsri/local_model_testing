@@ -2,3 +2,5 @@ results/
 tuning.json
 __pycache__/
 *.pyc
+offline_models/
+settings.json

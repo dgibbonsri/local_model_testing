@@ -1,98 +1,351 @@
-"""Models page of the desktop app: install and remove Ollama models."""
+"""Models page of the desktop app: recommended models, installing, and offline copies."""
 from __future__ import annotations
 
+import json
+import os
 import threading
 import webbrowser
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 import tkinter as tk
 
-from . import tuning, ui
+from . import catalog, tuning, ui
 from .metrics import fmt_size_gb
+from .offline import download_model, install_model, list_folder
 from .ollama_client import (
-    Cancelled, delete_model, download_size, full_name, MODEL_NAME, OllamaError, pull_model)
+    Cancelled, delete_model, download_size, full_name, MODEL_NAME, OllamaError, pull_model,
+    server_version, too_old)
 
 LIBRARY = "https://ollama.com/library"
+THIS_COMPUTER, ALL_MODELS = "This computer", "All models"
+VIEWS = (("recommended", "Recommended"), ("installed", "Installed"), ("folder", "Offline folder"))
 
 
 class ModelsPage(ttk.Frame):
     def __init__(self, parent, app):
         super().__init__(parent)
         self.app = app
-        self.pulling = False
+        self.pulling = False      # downloading or installing
         self.stop_event = threading.Event()
+        self.version = ""         # of the Ollama server
+        self.settings = self._load_settings()
+        self.folder = str(self.settings.get("offline_folder") or app.offline_dir)
+        self.hide_chinese = self.settings.get("hide_chinese") is True
+        self.offline = []         # models in the offline folder
+        self.filled = None        # last name taken from a list
         px = app.px
 
-        get = ui.card(self, "Install a model", px)
+        get = ui.card(self, "Get a model", px)
         get.outer.pack(fill="x", pady=(0, px(10)))
         row = ttk.Frame(get, style="Plain.TFrame")
         row.pack(fill="x")
         self.name_var = tk.StringVar()
-        entry = ttk.Entry(row, textvariable=self.name_var, width=34)
+        entry = ttk.Entry(row, textvariable=self.name_var, width=30)
         entry.pack(side="left")
         entry.bind("<Return>", lambda _e: self.install())
         self.install_btn = ttk.Button(row, text="Install", style="Accent.TButton",
                                       command=self.install)
-        self.install_btn.pack(side="left", padx=px(8))
+        self.install_btn.pack(side="left", padx=(px(8), 0))
+        self.download_btn = ttk.Button(row, text="Download to folder", command=self.download)
+        self.download_btn.pack(side="left", padx=px(8))
         self.stop_btn = ttk.Button(row, text="Stop", style="Danger.TButton", state="disabled",
                                    command=self.stop_event.set)
         self.stop_btn.pack(side="left")
         ttk.Button(row, text="Browse models online",
                    command=lambda: webbrowser.open(LIBRARY)).pack(side="right")
-        self.info = ttk.Label(get, style="Muted.TLabel", wraplength=px(1000),
-                              text="Type a name as shown on ollama.com, for example qwen3.5:4b. "
-                                   "Its size is checked first.")
+        self.info = ttk.Label(get, style="Muted.TLabel", wraplength=px(900),
+                              text="Pick a model below, or type a name from ollama.com. Download to "
+                                   "folder saves a copy for computers without internet.")
         self.info.pack(anchor="w", pady=(px(8), px(4)))
         self.progress = ttk.Progressbar(get, maximum=1.0)
         self.progress.pack(fill="x")
 
-        installed = ui.card(self, px=px)
-        installed.outer.pack(fill="both", expand=True)
-        top = ttk.Frame(installed, style="Plain.TFrame")
+        lists = ui.card(self, px=px)
+        lists.outer.pack(fill="both", expand=True)
+        top = ttk.Frame(lists, style="Plain.TFrame")
         top.pack(fill="x", pady=(0, px(6)))
-        self.title = ttk.Label(top, text="Installed", style="Head.TLabel")
-        self.title.pack(side="left")
+        self.nav = {}
+        for key, label in VIEWS:
+            self.nav[key] = ttk.Button(top, text=label, command=lambda k=key: self.show(k))
+            self.nav[key].pack(side="left", padx=(0, px(4)))
         self.remove_btn = ttk.Button(top, text="Remove…", style="Danger.TButton",
                                      command=self.remove)
-        self.remove_btn.pack(side="right")
-        self.table = ui.Table(installed, [
+        self.filters = ttk.Frame(top, style="Plain.TFrame")
+        self.hide_btn = ttk.Button(self.filters, command=self.toggle_chinese)
+        self.hide_btn.pack(side="right")
+        self.computer = ttk.Combobox(self.filters, state="readonly", width=30,
+                                     values=[THIS_COMPUTER, *catalog.COMPUTERS, ALL_MODELS])
+        saved = self.settings.get("list_for")
+        self.computer.set(saved if saved in self.computer["values"] else THIS_COMPUTER)
+        self.computer.bind("<<ComboboxSelected>>", lambda _e: self._pick_computer())
+        self.computer.pack(side="right", padx=px(8))
+        ttk.Label(self.filters, text="Models for", style="Muted.TLabel").pack(side="right")
+        self.folder_buttons = ttk.Frame(top, style="Plain.TFrame")
+        self.install_folder_btn = ttk.Button(self.folder_buttons, text="Install from folder",
+                                             style="Accent.TButton", command=self.install_offline)
+        self.install_folder_btn.pack(side="right")
+        self.folder_btn = ttk.Button(self.folder_buttons, text="Change folder…",
+                                     command=self.choose_folder)
+        self.folder_btn.pack(side="right", padx=px(8))
+        self.caption = ttk.Label(lists, style="Muted.TLabel", wraplength=px(1000))
+        self.caption.pack(anchor="w", pady=(0, px(6)))
+        self.captions = dict.fromkeys(self.nav, "")
+
+        self.picks = ui.Table(lists, [
+            ("name", "Model", 200, "w", True), ("size", "Size (GB)", 80, "e", False),
+            ("speed", "Expected speed", 165, "w", False), ("status", "Status", 145, "w", False),
+            ("country", "Country", 125, "w", False), ("released", "Released", 95, "w", False),
+            ("good", "Good for", 130, "w", False)],
+            px, height=8, on_select=self._pick)
+        self.details = ttk.Label(lists, style="Muted.TLabel", wraplength=px(920), justify="left")
+        self.table = ui.Table(lists, [
             ("name", "Model", 240, "w", True), ("size", "Size (GB)", 85, "e", False),
             ("params", "Params", 80, "e", False), ("quant", "Quantization", 120, "w", False),
             ("fit", "On this computer", 480, "w", True)], px, height=8)
-        self.table.pack(fill="both", expand=True)
+        self.folder_table = ui.Table(lists, [
+            ("name", "Model", 240, "w", True), ("size", "Size (GB)", 85, "e", False),
+            ("status", "Status", 200, "w", False), ("fit", "On this computer", 480, "w", True)],
+            px, height=8, on_select=lambda: self._fill_name(self.folder_table))
+        self.tables = {"recommended": self.picks, "installed": self.table,
+                       "folder": self.folder_table}
+        self.show("recommended")
+        self._draw()
+
+    def show(self, key):
+        px = self.app.px
+        for name, table in self.tables.items():
+            self.nav[name].configure(style="NavOn.TButton" if name == key else "Nav.TButton")
+            table.pack_forget()
+        self.view = key
+        self.remove_btn.pack_forget()
+        self.filters.pack_forget()
+        self.details.pack_forget()
+        self.folder_buttons.pack_forget()
+        if key == "recommended":
+            self.filters.pack(side="right")
+            self.details.pack(side="bottom", anchor="w", pady=(px(8), 0))
+        elif key == "installed":
+            self.remove_btn.pack(side="right")
+        elif key == "folder":
+            self.folder_buttons.pack(side="right")
+            self._draw()  # the folder may have changed, for example a USB stick was plugged in
+        self.caption.configure(text=self.captions[key])
+        self.tables[key].pack(fill="both", expand=True)
+
+    def _pick(self):
+        self._fill_name(self.picks)
+        pick = next((p for p in catalog.MODELS if p.name == self.picks.selected()), None)
+        self.details.configure(text=pick.details() if pick else "Pick a model to see more about it.")
+
+    def toggle_chinese(self):
+        self.hide_chinese = not self.hide_chinese
+        self._save_setting("hide_chinese", self.hide_chinese)
+        self._draw()
+
+    def _pick_computer(self):
+        self.computer.selection_clear()
+        self._save_setting("list_for", self.computer.get())
+        self._draw()
+
+    def _fill_name(self, table):
+        # Redrawing a list selects its row again, which must not replace a name being typed.
+        name = table.selected()
+        if name and name != self.filled and not self.pulling:
+            self.filled = name
+            self.name_var.set(name)
 
     def refresh(self):
+        """Draw again, and ask Ollama for its version, which some models depend on."""
+        host = self.app.host
+        self._draw()
+
+        def work():
+            version = server_version(host)
+            self.app.call(lambda: self._set_version(version))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _set_version(self, version):
+        if version != self.version:
+            self.version = version
+            self._draw()
+
+    def _speeds(self):
+        """Newest measured speed of each model."""
+        speeds = {}
+        for report in self.app.reports.values():  # newest first
+            for s in report["summaries"]:
+                if s["overall_median_tokens_per_sec"]:
+                    speeds.setdefault(s["model"], s["overall_median_tokens_per_sec"])
+        return speeds
+
+    def _draw(self):
         app = self.app
         local = tuning.is_local(app.host)
+        installed = {m.name.lower() for m in app.models}
+        self.offline = list_folder(self.folder)
+        in_folder = {m.name.lower() for m in self.offline if m.complete}
+        speeds = self._speeds() if local else {}
+
+        def status(name, requires):
+            notes = [text for there, text in (
+                (name.lower() in installed, "Installed"), (name.lower() in in_folder, "In folder")) if there]
+            if "Installed" not in notes and too_old(self.version, requires):
+                notes.insert(0, f"Needs Ollama {requires}")
+            return ", ".join(notes)
+
         rows = []
-        for m in app.models:
-            ok, note = tuning.fit_note(m.size_bytes, app.hardware)
-            rows.append({"id": m.name, "tags": () if ok or not local else ("error",),
-                         "sort": {"size": m.size_bytes},
-                         "cells": {"name": m.name, "size": fmt_size_gb(m.size_bytes),
-                                   "params": m.parameter_size or "—",
-                                   "quant": m.quantization or "—",
-                                   "fit": note.split(" GB", 1)[1].lstrip(". ").replace("is too", "Too")
-                                   if local else "Ollama is on another computer"}})
-        self.table.set_rows(rows)
+        choice = self.computer.get()
+        hardware = catalog.COMPUTERS.get(choice, app.hardware)
+        elsewhere = hardware is not app.hardware
+        listed = (catalog.rated if choice == ALL_MODELS else catalog.recommended)(hardware)
+        shown = [row for row in listed
+                 if not (self.hide_chinese and "China" in row[0].countries)]
+        for order, (p, rank, speed) in enumerate(shown):
+            measured = None if elsewhere else speeds.get(p.name)
+            rows.append({"id": p.name, "sort": {"size": p.gb, "speed": -order,
+                                  "released": p.released.lstrip("~")},
+                         "tags": ("muted",) if not elsewhere and (
+                             (choice == ALL_MODELS and rank >= catalog.UNSUITABLE) or too_old(self.version, p.requires)) else (),
+                         "cells": {"name": p.name, "size": f"{p.gb:.1f}",
+                                   "speed": f"Measured {measured:.0f} tok/s" if measured else speed,
+                                   "good": p.good_for, "released": p.released,
+                                   "country": " / ".join(p.countries) or "—",
+                                   "status": status(p.name, p.requires)}})
+        self.picks.set_rows(rows)
+        self._pick()
+        self.hide_btn.configure(text=f"{'Show' if self.hide_chinese else 'Hide'} Chinese models")
+        hidden = len(listed) - len(shown)
+        hidden = f" ({hidden} hidden)" if hidden else ""
+        self.captions["recommended"] = (
+            f"All {len(listed)} models{hidden}, with the speed on this computer. Gray ones don't "
+            "suit it, but can be downloaded to a folder for another." if choice == ALL_MODELS else
+            f"The best {len(listed)} models{hidden} for a computer with a {hardware.gpu_name} and "
+            f"{hardware.ram_bytes / 2**30:.0f} GB of memory. Speeds are estimates." if elsewhere else
+            f"The best {len(listed)} models{hidden} for this computer. {hardware.describe()}")
+
+        self.table.set_rows({
+            "id": m.name, "tags": () if tuning.fit_note(m.size_bytes, app.hardware)[0] or not local
+            else ("error",), "sort": {"size": m.size_bytes},
+            "cells": {"name": m.name, "size": fmt_size_gb(m.size_bytes),
+                      "params": m.parameter_size or "—", "quant": m.quantization or "—",
+                      "fit": self._fit(m.size_bytes)}} for m in app.models)
         total = sum(m.size_bytes for m in app.models)
-        self.title.configure(text=f"Installed: {len(app.models)} models, {total / 1e9:.0f} GB")
-        self.remove_btn.configure(state="normal" if rows else "disabled")
+        self.captions["installed"] = f"{len(app.models)} models, {total / 1e9:.0f} GB"
+        self.remove_btn.configure(state="normal" if app.models else "disabled")
 
-    # ---- install ----
+        self.folder_table.set_rows({
+            "id": m.name, "tags": () if m.complete else ("error",), "sort": {"size": m.size_bytes},
+            "cells": {"name": m.name, "size": fmt_size_gb(m.size_bytes),
+                      "status": (status(m.name, m.requires).replace(", In folder", "").replace(
+                          "In folder", "Ready to install") if m.complete else "Files are missing"),
+                      "fit": self._fit(m.size_bytes)}} for m in self.offline)
+        self.captions["folder"] = f"{self.folder}   ·   " + (
+            f"{len(self.offline)} model{'' if len(self.offline) == 1 else 's'}. Copy the whole folder "
+            "to the other computer, then choose it there." if self.offline
+            else "No models here yet. Use Download to folder, or choose a folder that has some.")
+        self.install_folder_btn.configure(
+            state="normal" if self.offline and not self.pulling else "disabled")
+        self.caption.configure(text=self.captions[self.view])
 
-    def install(self):
-        app, name = self.app, self.name_var.get().strip()
-        name = name.removeprefix("ollama pull ").removeprefix("ollama run ").strip()
+    def _fit(self, size):
+        if not tuning.is_local(self.app.host):
+            return "Ollama is on another computer"
+        note = tuning.fit_note(size, self.app.hardware)[1]
+        return note.split(" GB", 1)[1].lstrip(". ").replace("is too", "Too")
+
+    # ---- the offline folder ----
+
+    def _load_settings(self):
+        try:
+            with open(self.app.settings_path, encoding="utf-8") as f:
+                return dict(json.load(f))
+        except (OSError, ValueError, TypeError):
+            return {}
+
+    def _save_setting(self, key, value):
+        self.settings[key] = value
+        try:
+            with open(self.app.settings_path, "w", encoding="utf-8") as f:
+                json.dump(self.settings, f, indent=2)
+        except OSError as e:
+            self.app.notify(f"Used now, but could not be remembered. {e}", "warn")
+
+    def choose_folder(self):
         if self.pulling:
             return
-        if app.running:
-            app.notify("Wait for the test to finish: a download would slow it down.", "warn")
+        start = self.folder if os.path.isdir(self.folder) else os.path.expanduser("~")
+        chosen = filedialog.askdirectory(parent=self.app, initialdir=start,
+                                         title="Folder for offline models")
+        if not chosen:
             return
+        inside = os.path.join(chosen, os.path.basename(self.app.offline_dir))
+        if not list_folder(chosen) and list_folder(inside):
+            chosen = inside  # picked the folder, or USB stick, that the copy is in
+        self.folder = os.path.normpath(chosen)
+        self._save_setting("offline_folder", self.folder)
+        self._draw()
+
+    def install_offline(self):
+        app, name = self.app, self.folder_table.selected()
+        model = next((m for m in self.offline if m.name == name), None)
+        if not model:
+            app.notify("Pick a model in the list first.", "warn")
+            return
+        if not self._ready():
+            return
+        problem = None
+        if not tuning.is_local(app.host):
+            problem = "Installing from a folder needs Ollama on this computer."
+        elif not model.complete:
+            problem = f"Some files of {name} are missing. Copy the whole folder again, or download it again."
+        elif self._is_installed(name):
+            problem = f"{name} is already installed."
+        elif too_old(self.version, model.requires):
+            problem = f"{name} needs Ollama {model.requires} or newer; this computer has {self.version}."
+        if problem:
+            app.notify(problem, "warn")
+            return
+        fits, note = tuning.fit_note(model.size_bytes, app.hardware)
+        if not fits and not messagebox.askyesno(
+                "Install model", f"{name}: {note}\n\nInstall it anyway?", icon="warning",
+                default="no", parent=app):
+            return
+        host, folder = app.host, self.folder
+        self._busy(True)
+        self._work(name, "install", "Installing", f"Installed {name} from the folder.",
+                   lambda progress: install_model(host, name, folder, progress,
+                                                  self.stop_event.is_set))
+
+    # ---- install and download ----
+
+    def _ready(self):
+        if self.app.running:
+            self.app.notify("Wait for the test to finish: this would slow it down.", "warn")
+        return not self.pulling and not self.app.running
+
+    def _is_installed(self, name):
+        return full_name(name).lower() in {m.name.lower() for m in self.app.models}
+
+    def install(self):
+        self._get(to_folder=False)
+
+    def download(self):
+        self._get(to_folder=True)
+
+    def _get(self, to_folder):
+        app, name = self.app, self.name_var.get().strip()
+        name = name.removeprefix("ollama pull ").removeprefix("ollama run ").strip()
+        if not self._ready():
+            return
+        problem = None
         if not MODEL_NAME.fullmatch(name):
-            app.notify("Type a model name such as qwen3.5:4b.", "warn")
-            return
-        if full_name(name).lower() in {m.name.lower() for m in app.models}:
-            app.notify(f"{name} is already installed.", "warn")
+            problem = "Pick a model in the list, or type a name such as qwen3.5:4b."
+        elif not to_folder and self._is_installed(name):
+            problem = f"{name} is already installed."
+        elif to_folder and any(m.complete and m.name.lower() == full_name(name).lower()
+                               for m in self.offline):
+            problem = f"{name} is already in the folder."
+        if problem:
+            app.notify(problem, "warn")
             return
         self._busy(True)
         self.info.configure(text=f"Checking the size of {name}…")
@@ -100,47 +353,62 @@ class ModelsPage(ttk.Frame):
         def work():
             try:
                 size = download_size(name)
-                app.call(lambda: self._confirm(name, size))
+                app.call(lambda: self._confirm(name, size, to_folder))
             except Exception as e:
                 error = str(e)
                 app.call(lambda: self._finished(error, "error"))
         threading.Thread(target=work, daemon=True).start()
 
-    def _confirm(self, name, size):
-        app = self.app
+    def _confirm(self, name, size, to_folder):
+        app, icon = self.app, "question"
         if size is None:
-            question = f"Could not find out how big {name} is. Download it anyway?"
-            icon = "warning"
+            question, icon = f"Could not find out how big {name} is. Try anyway?", "warning"
+        elif to_folder:
+            question = f"{name}: {size / 1e9:.1f} GB.\n\nDownload it to {self.folder}?"
         else:
             fits, note = (tuning.fit_note(size, app.hardware) if tuning.is_local(app.host)
                           else (True, f"{size / 1e9:.1f} GB."))
-            question = f"{name}: {note}\n\nDownload it{'' if fits else ' anyway'}?"
+            question = f"{name}: {note}\n\nDownload and install it{'' if fits else ' anyway'}?"
             icon = "question" if fits else "warning"
-        if not messagebox.askyesno("Install model", question, icon=icon, parent=app,
+        if not messagebox.askyesno("Download model" if to_folder else "Install model", question,
+                                   icon=icon, parent=app,
                                    default="yes" if icon == "question" else "no"):
-            self._finished("Not installed.", "info")
+            self._finished("Nothing downloaded.", "info")
             return
-        host = app.host
+        host, folder = app.host, self.folder
+        if to_folder:
+            self._work(name, "download", "Downloading", f"Saved {name} in {folder}.",
+                       lambda progress: download_model(name, folder, progress,
+                                                       self.stop_event.is_set))
+        else:
+            self._work(name, "install", "Downloading", f"Installed {name}.",
+                       lambda progress: pull_model(host, name, progress, self.stop_event.is_set))
+
+    def _work(self, name, verb, doing, success, job):
+        """Run job(progress) in the background and report how it went."""
+        app = self.app
+        app.notify(f"{doing} {name}…")
 
         def progress(status, done, total):
-            app.call(lambda: self._progress(name, status, done, total))
+            app.call(lambda: self._progress(name, doing, status, done, total))
 
         def work():
             try:
-                pull_model(host, name, progress, self.stop_event.is_set)
-                app.call(lambda: self._finished(f"Installed {name}.", "ok", refresh=True))
+                job(progress)
+                app.call(lambda: self._finished(success, "ok", refresh=verb == "install"))
             except Cancelled:
                 app.call(lambda: self._finished(
-                    f"Stopped. Installing {name} again continues where it left off.", "warn"))
+                    f"Stopped. Starting {name} again continues where it left off.", "warn"))
             except Exception as e:
-                error = f"Could not install {name}. {e}"
+                error = f"Could not {verb} {name}. {e}"
                 app.call(lambda: self._finished(error, "error"))
         threading.Thread(target=work, daemon=True).start()
 
-    def _progress(self, name, status, done, total):
-        if total and status.startswith("pulling"):
+    def _progress(self, name, doing, status, done, total):
+        if total and status.startswith(("pulling", "checking")):
             self.progress.configure(value=done / total)
-            text = f"Downloading {name}: {done / 1e9:.2f} of {total / 1e9:.2f} GB"
+            text = (f"{'Checking' if status == 'checking' else doing} {name}: "
+                    f"{done / 1e9:.2f} of {total / 1e9:.2f} GB")
         else:
             text = f"{name}: {status}"
         self.info.configure(text=text)
@@ -148,17 +416,20 @@ class ModelsPage(ttk.Frame):
     def _finished(self, message, kind, refresh=False):
         self._busy(False)
         self.info.configure(text=message)
-        if refresh:
+        if kind == "ok":
             self.name_var.set("")
+        if refresh:
             self.app.refresh_models(message)
         else:
+            self._draw()
             self.app.notify(message, kind)
 
     def _busy(self, on):
         self.pulling = on
         self.stop_event.clear()
         self.progress.configure(value=0)
-        self.install_btn.configure(state="disabled" if on else "normal")
+        for button in (self.install_btn, self.download_btn, self.install_folder_btn, self.folder_btn):
+            button.configure(state="disabled" if on else "normal")
         self.stop_btn.configure(state="normal" if on else "disabled")
 
     # ---- remove ----

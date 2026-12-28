@@ -25,8 +25,9 @@ standardized performance test per model, and saves structured results.
 - **Tuning** - settings per model with recommendations, plus copyable commands for
   Ollama's server settings (see [Tuning](#tuning)). Auto-tune tries up to about 10
   combinations on one model and offers to save the fastest.
-- **Models** - install a model after checking its size against this computer, or
-  remove one.
+- **Models** - models recommended for this computer's GPU and memory, with the speed to
+  expect; install or remove models; and save copies for computers without internet (see
+  [Offline computers](#offline-computers)).
 
 Shortcuts: F5 refreshes the model list, Ctrl+Enter starts a benchmark, Space ticks a model.
 
@@ -69,6 +70,29 @@ explains how to make them permanent. "Save as Ollama model" creates a copy with
 the settings built in. Recommendations are rules of thumb based on model size, GPU
 memory, CPU cores and earlier out-of-memory errors: benchmark again to confirm them.
 Settings are stored in `tuning.json` (not committed).
+
+## Offline computers
+To use a model on a computer without internet:
+
+1. With internet: open **Models**, pick a model and press **Download to folder**. The
+   default folder is `offline_models/` in this project; "Change folder…" on the
+   "Offline folder" tab picks another, such as a USB drive. Ollama isn't needed here.
+2. Copy the whole folder to the other computer, along with this app. Ollama and Python
+   have to be installed there already.
+3. There, open **Models** > "Offline folder", choose the folder, pick the model and press
+   **Install from folder**.
+
+Stopped downloads continue where they left off, and every file is verified. The drive must
+allow files over 4 GB (exFAT or NTFS, not FAT32). Only models from the Ollama library can
+be saved this way, not `hf.co/...` ones.
+
+The recommended list is part of the app, so it works offline but does not update itself.
+It lives in `model_testing/catalog.py`.
+
+"Models for" lists the best models, about 25, for this computer, for a typical laptop (4 GB
+GPU), mid-range (16 GB) or high-end (32 GB, such as an RTX 5090) computer, or all 50. Use it
+to choose what to download for another computer. "Hide Chinese models" also hides models that another country's company made from a Chinese
+one, such as Bonsai 2 (USA, made from Qwen). These show both countries.
 
 ## Release date and country
 Ollama provides neither. Known release dates are listed in

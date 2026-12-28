@@ -64,6 +64,8 @@ def open_path(path: str) -> None:
 class LauncherApp(tk.Tk):
     out_dir = os.path.join(ROOT, "results")
     tuning_path = os.path.join(ROOT, "tuning.json")
+    settings_path = os.path.join(ROOT, "settings.json")
+    offline_dir = os.path.join(ROOT, "offline_models")  # until another folder is chosen
 
     def __init__(self):
         super().__init__(className="Model-benchmark")
