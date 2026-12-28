@@ -1,8 +1,15 @@
+import json
+import os
+import tempfile
 import unittest
+from unittest import mock
 
 from model_testing.autotune import autotune
 from model_testing.ollama_client import Cancelled, list_models
-from model_testing.tuning import clean, describe, fit_note, Hardware, recommend
+from model_testing.report import write_reports
+from model_testing.tuning import (
+    clean, describe, fit_note, Hardware, load_measured, measurement, recommend, recommend_all,
+    save_measured)
 from tests.fake_ollama import FakeOllama
 
 HW = Hardware("GPU", 4 * 2**30, 32 * 2**30, 10)
@@ -19,6 +26,53 @@ class Recommend(unittest.TestCase):
     def test_big_models(self):
         self.assertEqual(recommend("m", 10**10, None, HW, {})[0], {"num_ctx": 8192, "num_thread": 8})
         self.assertEqual(recommend("m", 10**11, None, HW, {})[0], {})
+
+    def test_auto_tune_result_becomes_the_recommendation(self):
+        size, best = 3 * 10**9, {"num_ctx": 8192, "num_gpu": 20}
+        m = measurement({"options": best, "speed": 16.6, "gpu_percent": 80.0}, size, HW)
+        m["when"] = "20261227T120000Z"
+        with tempfile.TemporaryDirectory() as out:
+            def ask(size=size, hw=HW, measured={"m": m}):
+                return recommend_all([("m", size, None)], hw, out, measured)["m"]
+
+            def fail(when, options):
+                os.makedirs(os.path.join(out, when))
+                with open(os.path.join(out, when, "results.json"), "w") as f:
+                    json.dump({"models": [{"model": "m", "error": "out of memory",
+                                           "tuning": options}]}, f)
+
+            path = os.path.join(out, "autotune.json")
+            save_measured(path, {"m": m, "broken": {"when": "x"}})
+            self.assertEqual(load_measured(path), {"m": m})
+            self.assertEqual(load_measured(path + "x"), {})
+
+            self.assertEqual((ask().options, ask().speed), (best, 16.6))
+            self.assertIn("Measured: 16.6 tok/s", ask().reason)
+            self.assertEqual(ask(size + 300).options, best)  # only a stored setting changed
+            self.assertEqual(ask(hw=Hardware("GPU", HW.vram_bytes, HW.ram_bytes - 10**8, 10)).options, best)
+            self.assertTrue(ask(measured={}).reason.startswith("Estimate"))
+            self.assertIn("model has changed", ask(size + 10**8).reason)
+            for hw in (Hardware("GPU", 8 * 2**30, HW.ram_bytes, 10),
+                       Hardware("GPU", HW.vram_bytes, HW.ram_bytes // 2, 10)):
+                self.assertIn("hardware has changed", ask(hw=hw).reason)
+
+            fail("20261226T120000Z", best)  # before the measurement
+            fail("20261228T120000Z", {"num_ctx": 16384, "num_gpu": 20})  # more context
+            fail("20261228T120001Z", {"num_ctx": 8192, "num_gpu": 99})  # more layers
+            self.assertEqual(ask().options, best)
+            fail("20261229T120000Z", best)
+            self.assertIsNone(ask().speed)
+            self.assertIn("ran out of GPU memory", ask().reason)
+
+    def test_reports_show_the_auto_tune_result(self):
+        m = measurement({"options": {"num_ctx": 4096}, "speed": 9.0, "gpu_percent": None}, 10**9, HW)
+        with FakeOllama() as fake, tempfile.TemporaryDirectory() as out, \
+                mock.patch("model_testing.report.detect_hardware", return_value=HW):
+            result = {"model": "tiny:1b", "size_bytes": 10**9, "prompts": [], "error": None}
+            saved = write_reports([result], out, fake.host, 1, measured={"tiny:1b": m})
+            self.assertEqual(saved["summaries"][0]["recommended"]["options"], {"num_ctx": 4096})
+            with open(saved["html"], encoding="utf-8") as f:
+                self.assertIn("Measured: 9.0 tok/s", f.read())
 
     def test_fit_note(self):
         self.assertFalse(fit_note(10**11, HW)[0])

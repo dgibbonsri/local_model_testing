@@ -13,6 +13,8 @@ class FakeOllama:
     def __init__(self, speed=lambda options: 10.0, vram=lambda options: 0, reply=None):
         self.speed, self.vram, self.reply = speed, vram, reply
         self.models = ["tiny:1b", "other:2b"]
+        self.shown = {}      # model -> what /api/show adds
+        self.break_create = False
         self.deleted, self.requests, self.loaded = [], [], {}
         fake = self
 
@@ -38,13 +40,26 @@ class FakeOllama:
                     self._send({"models": [fake.loaded] if fake.loaded else []})
 
             def do_DELETE(self):
-                fake.deleted.append(self._body()["model"])
+                name = self._body()["model"]
+                fake.deleted.append(name)
+                fake.shown.pop(name, None)
                 self._send({})
 
             def do_POST(self):
                 body = self._body()
                 if self.path == "/api/show":
-                    self._send({"model_info": {"test.block_count": 40}})
+                    self._send({"model_info": {"test.block_count": 40}, **fake.shown.get(body["model"], {})})
+                elif self.path == "/api/create":  # like Ollama, picks a renderer itself unless told
+                    made = {**fake.shown.get(body["from"], {}), "renderer": body.get("renderer", "guess")}
+                    size = body["parameters"]["num_ctx"]
+                    made["parameters"] = f"num_ctx   {size}\n" + made.get("parameters", "")
+                    if fake.break_create:
+                        made["template"] = "other"
+                    fake.shown[body["model"]] = {**made, "serving_context_length": size}
+                    self._send({"status": "success"})
+                elif self.path == "/api/copy":
+                    fake.shown[body["destination"]] = fake.shown[body["source"]]
+                    self._send({})
                 elif self.path == "/api/pull":
                     if body["model"] == "bad:1b":
                         self._send({"status": "pulling manifest"}, {"error": "no such model"})

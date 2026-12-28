@@ -5,10 +5,12 @@ import tempfile
 import threading
 import time
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
 from model_testing import pi
-from model_testing.ollama_client import ModelInfo
+from model_testing.ollama_client import ModelInfo, OllamaError, context_of, set_context, show_model
+from tests.fake_ollama import FakeOllama
 
 HOST = "http://localhost:11434"
 
@@ -114,6 +116,88 @@ class ModelTests(PiCase):
         os.utime(lock, (time.time() - 60,) * 2)
         pi.set_default("ollama", "b:1b")
         self.assertEqual(pi.default_model()[1], "b:1b")
+
+
+class ContextTests(unittest.TestCase):
+    def test_size_is_stored_and_the_rest_kept(self):
+        with FakeOllama() as ollama:
+            ollama.shown["tiny:1b"] = {"renderer": "large", "parameters": "top_k   20", "serving_context_length": 8192}
+            set_context(ollama.host, "tiny:1b", 32768)
+            shown = show_model(ollama.host, "tiny:1b")
+            self.assertEqual((context_of(shown), shown["renderer"]), (32768, "large"))
+            self.assertIn("top_k", shown["parameters"])
+            self.assertEqual(list(ollama.shown), ["tiny:1b"])  # nothing left behind
+
+    def test_model_is_left_alone_if_more_would_change(self):
+        with FakeOllama() as ollama:
+            before = ollama.shown["tiny:1b"] = {"renderer": "large", "template": "x", "serving_context_length": 8192}
+            ollama.break_create = True
+            with self.assertRaisesRegex(OllamaError, "left as it was"):
+                set_context(ollama.host, "tiny:1b", 32768)
+            self.assertEqual(ollama.shown, {"tiny:1b": before})
+
+    def test_older_ollama_only_tells_the_models_own_setting(self):
+        self.assertEqual(context_of({"parameters": "top_k   20\nnum_ctx   4096"}), 4096)
+        self.assertIsNone(context_of({"parameters": "top_k   20"}))
+
+
+class ServerTests(PiCase):
+    def test_tokens(self):
+        for stored, kind, text in (("sk-1", "token", "sk-1"), ("$MY_KEY", "variable", "MY_KEY"),
+                                   ("a$$b", "token", "a$b"), ("$!x", "token", "!x"), ("none", "none", ""),
+                                   ("!pass show x", "written", "!pass show x"), ("a-$B", "written", "a-$B")):
+            self.assertEqual(pi.read_key(stored), (kind, text))
+            self.assertEqual(pi.write_key(kind, text), stored)
+        self.assertEqual(pi.read_key("${MY_KEY}"), ("variable", "MY_KEY"))
+
+    def test_change_keeps_what_the_app_does_not_show(self):
+        image = {"type": "image", "id": "a", "api": "x"}
+        path = self.write("models.json", {"x": 1, "providers": {"s": {
+            "baseUrl": "http://a/v1", "api": "openai-completions", "apiKey": "old", "headers": {"h": "1"},
+            "models": [{"id": "a", "cost": {"input": 1}, "contextWindow": 1}, image, {"id": "gone"}]}}})
+        pi.save_server("s", "http://b/v1", "openai-completions", None,
+                       [{"id": "a", "contextWindow": None}, {"id": "new", "contextWindow": 5}], False)
+        saved = self.read("models.json")
+        self.assertEqual(saved, {"x": 1, "providers": {"s": {
+            "baseUrl": "http://b/v1", "api": "openai-completions", "apiKey": "old", "headers": {"h": "1"},
+            "models": [{"id": "a", "cost": {"input": 1}}, image, {"id": "new", "contextWindow": 5}]}}})
+        if os.name != "nt":  # there is a token in it
+            self.assertEqual({stat.S_IMODE(os.stat(p).st_mode) for p in (path, path + ".bak")}, {0o600})
+        with self.assertRaisesRegex(pi.PiError, "already"):
+            pi.save_server("s", "http://b/v1", "openai-completions", "k", [], True)
+        pi.remove_server("s")
+        self.assertEqual(self.read("models.json"), {"x": 1, "providers": {}})
+
+    def test_token_is_sent_but_not_to_another_address(self):
+        seen = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                seen.append(self.path)
+                good = self.headers["Authorization"] == "Bearer t"
+                self.send_response(302 if "moved" in self.path else 200 if good else 401)
+                self.send_header("Location", "/v1/models")
+                self.end_headers()
+                self.wfile.write(json.dumps({"data": [
+                    {"id": "m", "meta": {"n_ctx": 8192}, "architecture": {"input_modalities": ["text", "image"]}},
+                    {"id": "plain"}]}).encode())
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{server.server_port}"
+        self.assertEqual(pi.server_models(url + "/v1", "t"), [
+            {"id": "m", "contextWindow": 8192, "input": ["text", "image"]},
+            {"id": "plain", "contextWindow": None, "input": ["text"]}])
+        with self.assertRaisesRegex(pi.PiError, "refused"):
+            pi.server_models(url + "/v1", "bad")
+        seen.clear()
+        with self.assertRaises(pi.PiError):
+            pi.server_models(url + "/moved", "t")
+        self.assertEqual(seen, ["/moved/models"])
 
 
 class PackageTests(PiCase):

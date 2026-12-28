@@ -1,5 +1,6 @@
 results/
 tuning.json
+autotune.json
 __pycache__/
 *.pyc
 offline_models/

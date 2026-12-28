@@ -62,9 +62,13 @@ def open_path(path: str) -> None:
         subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", path])
 
 
+NO_RECOMMENDATION = tuning.Recommendation({}, "")
+
+
 class LauncherApp(tk.Tk):
     out_dir = os.path.join(ROOT, "results")
     tuning_path = os.path.join(ROOT, "tuning.json")
+    measured_path = os.path.join(ROOT, "autotune.json")
     settings_path = os.path.join(ROOT, "settings.json")
     offline_dir = os.path.join(ROOT, "offline_models")  # until another folder is chosen
     open_path = staticmethod(open_path)
@@ -94,7 +98,8 @@ class LauncherApp(tk.Tk):
         self.board_runs = {}       # Results row -> (benchmark folder, summary)
         self.hardware = tuning.detect_hardware()
         self.tuning = {}           # model name -> {option: value}
-        self.recommended = {}      # model name -> (options, reason)
+        self.measured = tuning.load_measured(self.measured_path)  # model name -> auto-tune result
+        self.recommended = {}      # model name -> tuning.Recommendation
         self.settings_items = {}   # server setting name -> details
 
         self._build_ui()
@@ -320,7 +325,10 @@ class LauncherApp(tk.Tk):
             self._draw_models()
 
     @staticmethod
-    def _fits(options: dict) -> str:
+    def _fits(rec) -> str:
+        options, share = rec.options, rec.gpu_percent
+        if share is not None:
+            return "GPU" if share >= 99.5 else "GPU + CPU" if share > 0 else "CPU"
         if not options:
             return "—"
         if options.get("num_gpu") == 99:
@@ -332,7 +340,7 @@ class LauncherApp(tk.Tk):
         for m in self.models:
             on = self.included.get(m.name, True)
             options = self.tuning.get(m.name) if self.use_tuning_var.get() else None
-            fits = self._fits(self.recommended.get(m.name, ({}, ""))[0])
+            fits = self._fits(self.recommended.get(m.name, NO_RECOMMENDATION))
             if fits == "GPU + CPU" and not self.hardware.vram_bytes:
                 fits = "CPU"
             status = self.live.get(m.name, "")
@@ -746,7 +754,7 @@ class LauncherApp(tk.Tk):
         edit.outer.pack(side="bottom", fill="x", pady=(px(10), 0))
         self.edit_title = ttk.Label(edit, text="", style="Head.TLabel")
         self.edit_title.grid(row=0, column=0, columnspan=3, sticky="w")
-        self.edit_reason = ttk.Label(edit, text="", style="Muted.TLabel", wraplength=px(1000))
+        self.edit_reason = ttk.Label(edit, text="", style="Muted.TLabel", wraplength=px(900))
         self.edit_reason.grid(row=1, column=0, columnspan=3, sticky="w", pady=(px(2), px(8)))
         self.tuning_vars = {}
         for row, (key, label, _lo, _hi, effect) in enumerate(tuning.OPTIONS, start=2):
@@ -756,7 +764,7 @@ class LauncherApp(tk.Tk):
             field.grid(row=row, column=1, padx=px(12), pady=px(4))
             field.bind("<Return>", lambda _e: self.apply_tuning())
             ttk.Label(edit, text=effect, style="Muted.TLabel", font=self.fonts["small"],
-                      wraplength=px(760)).grid(row=row, column=2, sticky="w")
+                      wraplength=px(680)).grid(row=row, column=2, sticky="w")
         self._button_row(edit, [
             ("Apply", self.apply_tuning, "Accent.TButton"),
             ("Auto-tune…", self.open_autotune),
@@ -774,7 +782,8 @@ class LauncherApp(tk.Tk):
                    command=self.use_recommended_all).pack(side="right")
         self.tuning_table = ui.Table(table, [
             ("name", "Model", 230, "w", True), ("mine", "Your settings", 230, "w", True),
-            ("rec", "Recommended", 230, "w", True), ("match", "", 170, "w", False)],
+            ("rec", "Recommended", 230, "w", True),
+            ("basis", "Based on", 170, "w", False), ("match", "", 150, "w", False)],
             px, height=5, on_select=self._show_tuning)
         self.tuning_table.pack(fill="both", expand=True)
 
@@ -842,16 +851,20 @@ class LauncherApp(tk.Tk):
     def _refresh_tuning(self):
         """Work out recommendations again and redraw everything that shows them."""
         local = tuning.is_local(self.host)
-        oom = tuning.find_oom(self.out_dir) if local else {}
-        self.recommended = {
-            m.name: tuning.recommend(m.name, m.size_bytes, m.context_length, self.hardware, oom)
-            if local else ({}, "No recommendation: Ollama is running on another computer.")
+        self.recommended = tuning.recommend_all(
+            [(m.name, m.size_bytes, m.context_length) for m in self.models],
+            self.hardware, self.out_dir, self.measured) if local else {
+            m.name: tuning.Recommendation(
+                {}, "No recommendation: Ollama is running on another computer.")
             for m in self.models}
         rows = []
         for m in self.models:
-            mine, rec = self.tuning.get(m.name) or {}, self.recommended[m.name][0]
+            mine, advice = self.tuning.get(m.name) or {}, self.recommended[m.name]
+            rec = advice.options
             rows.append({"id": m.name, "sort": {}, "cells": {
                 "name": m.name, "mine": tuning.describe(mine), "rec": tuning.describe(rec),
+                "basis": (f"Measured, {advice.speed:.1f} tok/s" if advice.speed
+                          else "Estimate" if rec else "—"),
                 "match": "✓ as recommended" if rec and mine == rec else ""}})
         self.tuning_table.set_rows(rows)
         self.models_page.refresh()
@@ -863,10 +876,10 @@ class LauncherApp(tk.Tk):
         name = self.tuning_table.selected()
         for key, var in self.tuning_vars.items():
             var.set(self.tuning.get(name, {}).get(key, ""))
-        options, reason = self.recommended.get(name, ({}, ""))
+        rec = self.recommended.get(name, NO_RECOMMENDATION)
         self.edit_title.configure(text=name or "No models found")
         self.edit_reason.configure(
-            text=f"Recommended: {tuning.describe(options)}. {reason}" if name else "")
+            text=f"Recommended: {tuning.describe(rec.options)}. {rec.reason}" if name else "")
 
     def _store_tuning(self, changes: dict, message: str):
         updated = {**self.tuning, **changes}
@@ -878,6 +891,15 @@ class LauncherApp(tk.Tk):
         self.tuning = updated
         self._refresh_tuning()
         self.notify(message, "ok")
+
+    def store_measurement(self, model, best: dict):
+        """Make an auto-tune result the recommendation for its model."""
+        self.measured[model.name] = tuning.measurement(best, model.size_bytes, self.hardware)
+        try:
+            tuning.save_measured(self.measured_path, self.measured)
+        except OSError as e:
+            self.notify(f"Could not save the auto-tune result. {e}", "error")
+        self._refresh_tuning()
 
     def _read_tuning_fields(self):
         try:
@@ -899,7 +921,7 @@ class LauncherApp(tk.Tk):
 
     def use_recommended_all(self):
         if self.recommended:
-            self._store_tuning({n: options for n, (options, _) in self.recommended.items()},
+            self._store_tuning({n: rec.options for n, rec in self.recommended.items()},
                                "All models now use their recommended settings.")
 
     def open_autotune(self):
@@ -1108,7 +1130,7 @@ class LauncherApp(tk.Tk):
         try:
             os.makedirs(self.out_dir, exist_ok=True)
             report = write_reports(results, self.out_dir, params["host"], params["runs"],
-                                   note=params["note"])
+                                   note=params["note"], measured=self.measured)
             log(f"\nSaved: {report['dir']}")
             put(("finished", (report["dir"], stopped, None)))
         except Exception as e:

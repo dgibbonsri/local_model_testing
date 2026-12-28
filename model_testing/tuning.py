@@ -8,8 +8,10 @@ import subprocess
 import sys
 import urllib.parse
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import NamedTuple
 
-from .ollama_client import _request_json
+from .ollama_client import create_model
 
 # key, label, minimum, maximum, explanation
 OPTIONS = [
@@ -28,8 +30,10 @@ _LIMITS = {key: (label, lo, hi) for key, label, lo, hi, _ in OPTIONS}
 HOW_TO = """\
 IN THIS APP
 On "Per model", pick a model, type values (blank = default) and click Apply, or click
-"Use recommended". "Auto-tune" finds the fastest settings by trying them. Benchmarks use these settings while "My tuning settings" is ticked on
+"Use recommended". Benchmarks use these settings while "My tuning settings" is ticked on
 the Run page. They are saved in tuning.json and do not affect other programs.
+Recommendations start as estimates from your hardware. "Auto-tune" finds the fastest
+settings by trying them, and its result then becomes the recommendation.
 To check a setting really helps: run a benchmark with it, then without, and compare
 the two runs under "All benchmarks" on the Results page.
 
@@ -165,34 +169,41 @@ def describe_server(settings: dict | None) -> str:
     return " ".join(f"{names[k]}={settings[k]}" for k in names if k in settings) or "default"
 
 
-def find_oom(out_dir: str, current: list[dict] | None = None) -> dict[str, set]:
-    """Models that ran out of GPU memory, and how.
-
-    Each set holds "auto" (Ollama chose the GPU layers) and/or the context sizes
-    that failed with GPU layers set by hand (0 = context left at the default).
+def _memory_failures(out_dir: str, current: list[dict] | None = None) -> list[tuple]:
+    """(when, model, settings used) each time a model ran out of GPU memory.
 
     Looks at saved benchmarks plus `current`, the results of a benchmark not yet saved.
     """
-    found: dict[str, set] = {}
-    benchmarks = [current or []]
+    found = []
+    benchmarks = [(_now(), current or [])]
     for path in glob.glob(os.path.join(glob.escape(out_dir), "*", "results.json")):
         try:
             with open(path, encoding="utf-8") as f:
-                benchmarks.append(json.load(f)["models"])
+                benchmarks.append((os.path.basename(os.path.dirname(path)), json.load(f)["models"]))
         except (OSError, ValueError, KeyError, TypeError):
             continue
-    for models in benchmarks:
+    for when, models in benchmarks:
         try:
             for m in models:
                 errors = [m.get("error")] + [p.get("error") for p in m.get("prompts") or []]
                 if any("out of memory" in (e or "").lower() for e in errors):
-                    used = m.get("tuning") or {}
-                    layers = used.get("num_gpu")
-                    if layers != 0:
-                        found.setdefault(m["model"], set()).add(
-                            "auto" if layers is None else used.get("num_ctx", 0))
+                    found.append((when, m["model"], m.get("tuning") or {}))
         except (KeyError, TypeError, AttributeError):
             continue
+    return found
+
+
+def find_oom(failures: list[tuple]) -> dict[str, set]:
+    """Models that ran out of GPU memory, and how.
+
+    Each set holds "auto" (Ollama chose the GPU layers) and/or the context sizes
+    that failed with GPU layers set by hand (0 = context left at the default).
+    """
+    found: dict[str, set] = {}
+    for _when, name, used in failures:
+        layers = used.get("num_gpu")
+        if layers != 0:
+            found.setdefault(name, set()).add("auto" if layers is None else used.get("num_ctx", 0))
     return found
 
 
@@ -234,6 +245,94 @@ def recommend(name: str, size_bytes: int, context_length: int | None,
                      "and fewer threads usually help.")
 
 
+class Recommendation(NamedTuple):
+    options: dict
+    reason: str
+    speed: float | None = None        # tok/s; None for an estimate
+    gpu_percent: float | None = None  # share of the model on the GPU, if measured
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")  # like benchmark folders
+
+
+def measurement(best: dict, size_bytes: int, hw: Hardware) -> dict:
+    """What to remember about the best trial of an auto-tune."""
+    return {"options": best["options"], "speed": best["speed"], "gpu_percent": best["gpu_percent"],
+            "when": _now(), "size_bytes": size_bytes, "gpu_name": hw.gpu_name,
+            "vram_bytes": hw.vram_bytes, "ram_bytes": hw.ram_bytes, "fast_cores": hw.fast_cores}
+
+
+def _outdated(name: str, m: dict, size_bytes: int, hw: Hardware, failures: list[tuple]) -> str:
+    """Why an auto-tune result no longer counts, or "" if it does."""
+    if abs(m["size_bytes"] - size_bytes) > 1e6:  # changing a stored setting adds a few bytes
+        return "the model has changed"
+    if ((m["gpu_name"], m["vram_bytes"], m["fast_cores"]) != (hw.gpu_name, hw.vram_bytes, hw.fast_cores)
+            or abs(m["ram_bytes"] - hw.ram_bytes) > 0.05 * hw.ram_bytes):  # varies a little by kernel
+        return "the hardware has changed"
+    mine = m["options"]
+    for when, model, used in failures:
+        if (model == name and when > m["when"] and used.get("num_gpu") == mine.get("num_gpu")
+                and used.get("num_ctx", 0) <= mine.get("num_ctx", 0)):
+            return "those settings later ran out of GPU memory"
+    return ""
+
+
+def recommend_all(models: list[tuple], hw: Hardware, out_dir: str, measured: dict[str, dict],
+                  current: list[dict] | None = None) -> dict[str, Recommendation]:
+    """Recommendations for (name, size, context length) models: measured, or else estimated."""
+    failures = _memory_failures(out_dir, current)
+    oom, found = find_oom(failures), {}
+    for name, size_bytes, context_length in models:
+        note, m = "", measured.get(name)
+        if m:
+            when = datetime.strptime(m["when"], "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc).astimezone()
+            day = f"{when:%b} {when.day}, {when.year}"
+            problem = _outdated(name, m, size_bytes, hw, failures)
+            if not problem:
+                found[name] = Recommendation(
+                    m["options"], f"Measured: {m['speed']:.1f} tok/s with auto-tune on {day}.",
+                    m["speed"], m["gpu_percent"])
+                continue
+            note = f" The auto-tune result of {day} is not used because {problem}. Run it again."
+        options, reason = recommend(name, size_bytes, context_length, hw, oom)
+        found[name] = Recommendation(
+            options, (f"Estimate from your hardware. {reason}" if options else reason) + note)
+    return found
+
+
+def load_measured(path: str) -> dict[str, dict]:
+    """Saved auto-tune results. Unreadable ones are left out; they can be measured again."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            saved = json.load(f)
+        items = list(saved.items())
+    except (OSError, ValueError, AttributeError):
+        return {}
+    found = {}
+    for name, m in items:
+        try:
+            datetime.strptime(m["when"], "%Y%m%dT%H%M%SZ")
+            found[name] = {"options": clean(m["options"]), "when": m["when"],
+                           "speed": float(m["speed"]), "gpu_name": str(m["gpu_name"]),
+                           "gpu_percent": None if m["gpu_percent"] is None else float(m["gpu_percent"]),
+                           **{k: int(m[k]) for k in ("size_bytes", "vram_bytes", "ram_bytes", "fast_cores")}}
+        except (KeyError, TypeError, ValueError, AttributeError):
+            continue
+    return found
+
+
+def save_measured(path: str, measured: dict[str, dict]) -> None:
+    _write_json(path, dict(sorted(measured.items())))
+
+
+def _write_json(path: str, data: dict) -> None:
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+    os.replace(tmp, path)
+
+
 def load_tuning(path: str) -> dict[str, dict]:
     try:
         with open(path, encoding="utf-8") as f:
@@ -245,13 +344,8 @@ def load_tuning(path: str) -> dict[str, dict]:
 
 
 def save_tuning(path: str, tuning: dict[str, dict]) -> None:
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump({n: o for n, o in sorted(tuning.items()) if o}, f, indent=2)
-    os.replace(tmp, path)
+    _write_json(path, {n: o for n, o in sorted(tuning.items()) if o})
 
 
 def create_tuned_model(host: str, source: str, new_name: str, options: dict) -> None:
-    _request_json("POST", f"{host}/api/create",
-                  {"model": new_name, "from": source, "parameters": options, "stream": False},
-                  timeout=120)
+    create_model(host, new_name, source, options)

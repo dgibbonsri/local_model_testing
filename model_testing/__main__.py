@@ -10,7 +10,7 @@ from .ollama_client import list_models, OllamaError
 from .runner import run_model
 from .report import write_reports
 from .prompts import PROMPTS
-from .tuning import describe, detect_hardware, find_oom, is_local, load_tuning, recommend
+from .tuning import describe, detect_hardware, is_local, load_measured, load_tuning, recommend_all
 
 
 def parse_args():
@@ -63,9 +63,10 @@ def main() -> int:
     for m in models:
         print(f"  - {m.name}  ({m.family}, {m.parameter_size}, {m.quantization})")
 
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    measured = load_measured(os.path.join(root, "autotune.json"))
     tuning = {}
     if args.tuning == "saved":
-        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         try:
             tuning = load_tuning(os.path.join(root, "tuning.json"))
         except ValueError as e:
@@ -75,9 +76,9 @@ def main() -> int:
         if not is_local(args.host):
             print("Recommendations need a local Ollama server.", file=sys.stderr)
             return 2
-        hw, oom = detect_hardware(), find_oom(os.path.abspath(args.out))
-        tuning = {m.name: recommend(m.name, m.size_bytes, m.context_length, hw, oom)[0]
-                  for m in models}
+        found = recommend_all([(m.name, m.size_bytes, m.context_length) for m in models],
+                              detect_hardware(), os.path.abspath(args.out), measured)
+        tuning = {name: rec.options for name, rec in found.items()}
 
     results = []
     for m in models:
@@ -103,7 +104,8 @@ def main() -> int:
             break
 
     out_dir = os.path.abspath(args.out)
-    report = write_reports(results, out_dir, args.host, args.runs, note=args.note)
+    report = write_reports(results, out_dir, args.host, args.runs, note=args.note,
+                           measured=measured)
 
     print(f"\nResults saved to: {report['dir']}")
     print(f"  JSON : {report['json']}")

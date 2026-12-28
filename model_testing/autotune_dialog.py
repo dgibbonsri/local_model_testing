@@ -32,7 +32,8 @@ class AutoTuneDialog(tk.Toplevel):
         ttk.Label(box, style="Muted.TLabel", wraplength=px(760),
                   text="Tries up to about 10 combinations of GPU, CPU threads and context, with "
                        "real prompts. Fast models take a few minutes, big ones 10 or more. "
-                       "Avoid other heavy work meanwhile. Nothing changes until you save.").pack(anchor="w")
+                       "Avoid other heavy work meanwhile. The best result becomes the recommendation; "
+                       "your own settings change only if you save it.").pack(anchor="w")
         row = ttk.Frame(box, style="Plain.TFrame")
         row.pack(fill="x", pady=px(8))
         ttk.Label(row, text="Context you need (tokens)", style="Card.TLabel").pack(side="left")
@@ -122,6 +123,8 @@ class AutoTuneDialog(tk.Toplevel):
     def _done(self, best, problem):
         self.busy = False
         self.app.set_running(False)
+        if best:
+            self.app.store_measurement(self.model, best)
         if not self.winfo_exists():
             return
         self.start_btn.configure(state="normal", text="Start again")

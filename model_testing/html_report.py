@@ -378,7 +378,7 @@ def render_html(payload: dict) -> str:
         </tr>""")
     rec_section = f"""
   <section style="margin-top:1.5rem;">
-    <h2>Recommended settings <span class="h-sub">— starting points based on this computer's hardware</span></h2>
+    <h2>Recommended settings <span class="h-sub">— measured by auto-tune, or estimated from this computer's hardware</span></h2>
     <p class="note">Set these on the app's Tuning page, or paste a command into a terminal (PowerShell on Windows) to create a copy of the model with the settings built in (its name ends in <code>-tuned</code>; the original is unchanged). Then benchmark again to confirm they help. ctx = <code>num_ctx</code>, gpu = <code>num_gpu</code>, threads = <code>num_thread</code>.</p>
     <table class="settings">
       <thead><tr><th>Model</th><th>Used in this benchmark</th><th>Recommended</th><th>Why</th><th>Command: create a tuned copy</th></tr></thead>

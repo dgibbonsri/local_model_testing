@@ -1,6 +1,7 @@
 """Ollama HTTP API wrapper (stdlib only)."""
 from __future__ import annotations
 
+import contextlib
 import http.client
 import json
 import re
@@ -297,3 +298,50 @@ def pull_model(host: str, name: str, on_progress=None, should_stop=None,
 
 def delete_model(host: str, name: str) -> None:
     _request_json("DELETE", f"{host}/api/delete", {"model": name}, timeout=60)
+
+
+def show_model(host: str, name: str) -> dict:
+    body, _ = _request_json("POST", f"{host}/api/show", {"model": name}, timeout=30)
+    return dict(json.loads(body))
+
+
+def create_model(host: str, name: str, source: str, parameters: dict) -> None:
+    """Make a model from another one with other parameters. It shares the big files."""
+    shown = show_model(host, source)
+    # Ollama may choose another chat format for the new model unless it is told.
+    same = {key: shown[key] for key in ("renderer", "parser") if shown.get(key)}
+    _request_json("POST", f"{host}/api/create", {"model": name, "from": source, "parameters": parameters,
+                                                 "stream": False, **same}, timeout=120)
+
+
+def _parameters(shown: dict) -> list[list[str]]:
+    return sorted(line.split(None, 1) for line in (shown.get("parameters") or "").splitlines() if line.strip())
+
+
+def context_of(shown: dict) -> int | None:
+    """Tokens a model reads when a program doesn't ask for a number, or None if not known."""
+    value = shown.get("serving_context_length")  # older versions of Ollama don't tell
+    if not isinstance(value, int):
+        value = next((int(p[1]) for p in _parameters(shown) if p[0] == "num_ctx" and p[1].isdigit()), None)
+    return value or None
+
+
+def set_context(host: str, name: str, tokens: int) -> None:
+    """Store a context size in an installed model, for every program that uses it.
+
+    The changed model is made and checked under another name first, so a problem leaves
+    the model as it was.
+    """
+    def rest(shown):
+        return ([shown.get(key) for key in ("template", "system", "renderer", "parser", "capabilities", "messages")],
+                [p for p in _parameters(shown) if p[0] != "num_ctx"])
+    before, temporary = show_model(host, name), f"context-change-{time.time_ns()}:tmp"
+    try:
+        create_model(host, temporary, name, {"num_ctx": tokens})
+        after = show_model(host, temporary)
+        if rest(after) != rest(before) or context_of(after) != tokens:
+            raise OllamaError(f"Ollama could not change only the context size of {name}, so it was left as it was.")
+        _request_json("POST", f"{host}/api/copy", {"source": temporary, "destination": name}, timeout=60)
+    finally:
+        with contextlib.suppress(OllamaError):  # not there if making it failed
+            delete_model(host, temporary)

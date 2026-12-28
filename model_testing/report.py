@@ -10,7 +10,7 @@ from .metrics import aggregate_model
 from .html_report import FORMAT_TAG, collect_ollama_settings, write_html
 from .origins import lookup_origin
 from .release_dates import add_release_dates, known_release_date
-from .tuning import detect_hardware, find_oom, is_local, recommend
+from .tuning import detect_hardware, is_local, recommend_all
 
 
 def _summarize(results: list[dict]) -> list[dict]:
@@ -88,7 +88,7 @@ def current_html(path: str) -> str:
         pass
     _fill_missing(payload["models"])
     if not any(m.get("recommended") for m in payload["models"]):
-        _add_recommendations(payload["models"], os.path.dirname(path), payload["host"])
+        _add_recommendations(payload["models"], os.path.dirname(path), payload["host"], {})
     return write_html(payload, target)
 
 
@@ -119,19 +119,20 @@ def list_reports(out_dir: str) -> list[tuple[str, str]]:
     return found
 
 
-def _add_recommendations(results: list[dict], out_dir: str, host: str) -> None:
+def _add_recommendations(results: list[dict], out_dir: str, host: str, measured: dict) -> None:
     # Hardware is read from this computer, so it says nothing about a remote server.
     if not is_local(host):
         return
-    hw, oom = detect_hardware(), find_oom(out_dir, results)
+    found = recommend_all([(r["model"], r.get("size_bytes") or 0, r.get("context_length"))
+                           for r in results], detect_hardware(), out_dir, measured, results)
     for r in results:
-        options, reason = recommend(r["model"], r.get("size_bytes") or 0,
-                                    r.get("context_length"), hw, oom)
-        r["recommended"] = {"options": options, "reason": reason}
+        rec = found[r["model"]]
+        r["recommended"] = {"options": rec.options, "reason": rec.reason}
 
 
 def write_reports(results: list[dict], out_dir: str, host: str, runs: int,
-                  note: str = "") -> dict:
+                  note: str = "", measured: dict | None = None) -> dict:
+    """Save a benchmark. `measured` holds auto-tune results, used as recommendations."""
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out_path = os.path.join(out_dir, ts)
     os.makedirs(out_path, exist_ok=True)
@@ -150,7 +151,7 @@ def write_reports(results: list[dict], out_dir: str, host: str, runs: int,
     }
     for r in results:
         r["developer"], r["country"] = lookup_origin(r["model"], r.get("family"))
-    _add_recommendations(results, out_dir, host)
+    _add_recommendations(results, out_dir, host, measured or {})
     _write_json(payload, json_path)
     write_html(payload, html_path)
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import glob
+import http.client
 import json
 import os
 import re
@@ -65,8 +66,12 @@ def agent_dir() -> str:
 
 def find_pi() -> str | None:
     # An app started from an icon often doesn't have ~/.local/bin on its PATH.
-    return shutil.which("pi") or shutil.which("pi", path=os.pathsep.join(
-        [os.path.expanduser("~/.local/bin"), os.path.join(agent_dir(), "bin")]))
+    # The program stays where it was installed when Pi's settings folder is changed.
+    folders = [os.path.expanduser("~/.local/bin"), os.path.join(agent_dir(), "bin"),
+               os.path.expanduser("~/.pi/agent/bin")]
+    if os.environ.get("APPDATA"):
+        folders.append(os.path.join(os.environ["APPDATA"], "npm"))
+    return shutil.which("pi") or shutil.which("pi", path=os.pathsep.join(folders))
 
 
 def node_folder() -> str:
@@ -207,8 +212,11 @@ def _read(name: str) -> dict:
     return data
 
 
-def _write(name: str, data: dict) -> None:
-    """Replace the file in one step, keeping its permissions and the previous version."""
+def _write(name: str, data: dict, private: bool = False) -> None:
+    """Replace the file in one step, keeping its permissions and the previous version.
+
+    `private` takes away other users' access, for files with a token in them.
+    """
     path = os.path.realpath(_path(name))  # it may be a link into a dotfiles folder
     folder = os.path.dirname(path)
     temporary = None
@@ -221,6 +229,10 @@ def _write(name: str, data: dict) -> None:
         if os.path.exists(path):
             shutil.copymode(path, temporary)
             shutil.copy2(path, path + ".bak")
+        if private and os.name != "nt":
+            for file in (temporary, path + ".bak"):
+                if os.path.exists(file):
+                    os.chmod(file, 0o600)
         os.replace(temporary, path)
     except OSError as e:
         if temporary:
@@ -344,6 +356,129 @@ def remove_model(host: str, model: str) -> None:
             providers[name]["models"] = [m for m in _models(providers[name])
                                          if not (_is_chat(m) and m.get("id") == model)]
             _write("models.json", config)
+
+
+# ---- other servers in models.json ----
+
+APIS = ("openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai")
+NO_TOKEN, TOKEN, VARIABLE, WRITTEN = "none", "token", "variable", "written"
+VARIABLE_NAME = r"[A-Za-z_][A-Za-z0-9_]*"
+
+
+def read_key(value) -> tuple[str, str]:
+    """(kind, text) of an apiKey. Pi reads $NAME as a variable, !command as a command, $$ as $."""
+    if not isinstance(value, str) or value in ("", "none"):
+        return NO_TOKEN, ""
+    variable = re.fullmatch(rf"\$(?:({VARIABLE_NAME})|\{{({VARIABLE_NAME})\}})", value)
+    if variable:
+        return VARIABLE, variable[1] or variable[2]
+    plain = re.sub(r"\$[$!]", "", value)
+    if value.startswith("!") or re.search(rf"\$\{{?{VARIABLE_NAME}", plain):
+        return WRITTEN, value
+    return TOKEN, re.sub(r"\$([$!])", r"\1", value)
+
+
+def write_key(kind: str, text: str) -> str:
+    if kind == NO_TOKEN:
+        return "none"  # Pi hides models without a key; the server ignores it
+    if kind == VARIABLE:
+        return f"${text}"
+    if kind == TOKEN:
+        text = text.replace("$", "$$")
+        return f"${text}" if text.startswith("!") else text
+    return text
+
+
+def key_value(kind: str, text: str) -> str:
+    """The token itself, or nothing if it isn't known here."""
+    return text if kind == TOKEN else os.environ.get(text, "") if kind == VARIABLE else ""
+
+
+def servers() -> dict[str, dict]:
+    """Every server, or provider as Pi calls it, in models.json."""
+    return _providers(_read("models.json"))
+
+
+def chat_models(server: dict) -> list[dict]:
+    return [m for m in _models(server) if _is_chat(m)]
+
+
+def signed_in() -> set[str]:
+    """Servers with a login in auth.json, which Pi uses instead of the token in models.json."""
+    try:
+        return set(_read("auth.json"))
+    except PiError:
+        return set()
+
+
+def save_server(name: str, url: str, api: str, key: str | None, models: list[dict], new: bool) -> None:
+    """Add or change a server. `models` replaces its chat models; fields not given there,
+    and everything else about the server, stay as they are. A `key` of None changes nothing."""
+    with _locked("models.json"):
+        config = _read("models.json")
+        providers = _providers(config)
+        if new and name in providers:
+            raise PiError(f"There already is a server called {name}.")
+        server = dict(providers.get(name, {}))
+        for field, value in (("baseUrl", url), ("api", api)):
+            if value:
+                server[field] = value
+            else:
+                server.pop(field, None)
+        if key is not None:
+            server["apiKey"] = key
+        wanted, kept = {m["id"]: m for m in models}, []
+        for entry in _models(server):
+            if not _is_chat(entry):
+                kept.append(entry)
+            elif entry.get("id") in wanted:
+                changed = {**entry, **wanted.pop(entry["id"])}
+                kept.append({k: v for k, v in changed.items() if v is not None})
+        kept += [{k: v for k, v in m.items() if v is not None} for m in wanted.values()]
+        if kept or "models" in server:
+            server["models"] = kept
+        providers[name] = server
+        config["providers"] = providers
+        _write("models.json", config, private=read_key(server.get("apiKey"))[0] == TOKEN)
+
+
+def remove_server(name: str) -> None:
+    with _locked("models.json"):
+        config = _read("models.json")
+        if _providers(config).pop(name, None) is not None:
+            _write("models.json", config)
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *_args):
+        return None  # another website must not get the token
+
+
+def server_models(url: str, token: str) -> list[dict]:
+    """The models a server with an OpenAI-style API offers, as entries for models.json."""
+    request = urllib.request.Request(url.rstrip("/") + "/models",
+                                     headers={"Authorization": f"Bearer {token}"} if token else {})
+    try:
+        with urllib.request.build_opener(_NoRedirect).open(request, timeout=15) as reply:
+            listed = json.load(reply)["data"]
+        found = []
+        for m in listed:
+            size = next((s for s in ((m.get("meta") or {}).get("n_ctx"), m.get("max_model_len"),
+                                     m.get("context_length"), m.get("context_window"))
+                         if isinstance(s, int) and s > 0), None)
+            inputs = (m.get("architecture") or {}).get("input_modalities") or []
+            found.append({"id": str(m["id"]), "contextWindow": size,
+                          "input": ["text", "image"] if "image" in inputs else ["text"]})
+        return found
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            raise PiError("The server refused the token." if token else "The server wants a token.") from e
+        hint = " Its address often ends in /v1." if e.code == 404 else ""
+        raise PiError(f"The server answered with error {e.code}.{hint}") from e
+    except (KeyError, TypeError, AttributeError, ValueError) as e:
+        raise PiError("The server did not answer with a list of models. Its address often ends in /v1.") from e
+    except (OSError, http.client.HTTPException) as e:
+        raise PiError(f"Could not reach the server. {getattr(e, 'reason', e)}") from e
 
 
 def default_model() -> tuple[str, str]:

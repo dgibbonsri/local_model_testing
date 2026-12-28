@@ -7,10 +7,12 @@ import webbrowser
 from tkinter import messagebox, ttk
 import tkinter as tk
 
-from . import pi, pi_offline, skills, tuning, ui
+from . import pi, pi_offline, pi_places, skills, tuning, ui
+from .ollama_client import OllamaError, context_of, set_context, show_model
+from .pi_dialogs import FoldersDialog, ServerDialog
 from .skills_page import SkillLists
 
-VIEWS = (("models", "Models"), ("packages", "Packages"), ("find", "Find packages"),
+VIEWS = (("models", "Models"), ("servers", "Servers"), ("packages", "Packages"), ("find", "Find packages"),
          ("skills", "Skills"), ("find_skills", "Find skills"), ("folder", "Offline folder"))
 CONTEXTS = ("8192", "16384", "32768", "65536", "131072")
 UNIX_INSTALL = "curl -fsSL https://pi.dev/install.sh | sh"
@@ -32,6 +34,10 @@ class PiPage(SkillLists, ttk.Frame):
         self.packages = []
         self.saved = []           # what the offline folder has
         self.in_pi = {}           # model name -> entry in models.json
+        self.reads = {}           # model name -> tokens Ollama lets it read
+        self.reads_id = 0
+        self.short = {}           # model name -> tokens Pi may send, where Ollama reads less
+        self.servers = {}         # name -> entry in models.json
         self.provider = None
         self.default = ("", "")
         self.problem = ""         # why Pi's files can't be used
@@ -57,7 +63,9 @@ class PiPage(SkillLists, ttk.Frame):
         self.stop_btn = ttk.Button(row, text="Stop", style="Danger.TButton", state="disabled",
                                    command=self.stop_event.set)
         self.stop_btn.pack(side="right")
-        self.info = ttk.Label(row, style="Muted.TLabel", wraplength=px(840), justify="left")
+        self.folders_btn = ttk.Button(row, text="Change Pi's folders…", command=self.change_folders)
+        self.folders_btn.pack(side="right", padx=px(8))
+        self.info = ttk.Label(row, style="Muted.TLabel", wraplength=px(680), justify="left")
         self.info.pack(side="left", fill="x", expand=True)
 
         lists = ui.card(self, px=px)
@@ -83,8 +91,13 @@ class PiPage(SkillLists, ttk.Frame):
         self.context.pack(side="left", padx=(px(6), 0))
         self.add_btn = button("models", "Add to Pi", self.add_selected, "Accent.TButton")
         self.add_all_btn = button("models", "Add all", self.add_all)
+        self.fix_btn = button("models", "Fix context…", self.fix_context)
         self.default_btn = button("models", "Make default", self.make_default)
         self.remove_btn = button("models", "Remove", self.remove_model, "Danger.TButton")
+        button("servers", "Add server…", self.add_server, "Accent.TButton")
+        self.change_server_btn = button("servers", "Change…", self.change_server)
+        self.remove_server_btn = button("servers", "Remove…", self.remove_server, "Danger.TButton")
+        self.file_btn = button("servers", "Open models.json", self.open_models_file)
         self.page_btn = button("packages", "Web page", self.open_page)
         self.update_one_btn = button("packages", "Update", self.update_package)
         self.update_all_btn = button("packages", "Update all", self.update_packages)
@@ -121,6 +134,11 @@ class PiPage(SkillLists, ttk.Frame):
                 ("context", "Context", 95, "e", False), ("speed", "Tokens/sec", 105, "e", False),
                 ("can", "Can do", 210, "w", False), ("note", "Note", 260, "w", True)],
                 px, height=8, on_select=self._draw_buttons),
+            "servers": ui.Table(lists, [
+                ("name", "Name in Pi", 140, "w", False), ("url", "Address", 240, "w", True),
+                ("api", "API", 170, "w", False), ("token", "Token", 190, "w", True),
+                ("models", "Models", 190, "w", True)],
+                px, height=8, on_select=self._draw_buttons),
             "packages": ui.Table(lists, [
                 ("name", "Package", 220, "w", False), ("version", "Version", 90, "w", False),
                 ("status", "Status", 170, "w", False), ("about", "What it does", 480, "w", True)],
@@ -153,7 +171,7 @@ class PiPage(SkillLists, ttk.Frame):
         if key == "folder":
             self.change_btn.pack(side="right")
             self._draw()  # a USB stick may have been plugged in
-        elif key != "models":
+        elif key not in ("models", "servers"):
             self.details.pack(side="bottom", anchor="w", pady=(px(8), 0))
         self.tables[key].pack(fill="both", expand=True)
         self._draw_buttons()
@@ -162,7 +180,9 @@ class PiPage(SkillLists, ttk.Frame):
 
     def refresh(self):
         """Read Pi's files again, and ask Pi for its version."""
+        pi_places.load()
         self._draw()
+        self._read_contexts()
         if self.checking or self.working:
             return
         self.checking = True
@@ -182,6 +202,28 @@ class PiPage(SkillLists, ttk.Frame):
         if problem:
             self.info.configure(text=f"Pi is installed but does not start. {problem}")
         self._draw()
+
+    def _read_contexts(self):
+        """Ask Ollama how much each model really reads."""
+        self.reads_id += 1
+        ticket, host, names = self.reads_id, self.app.host, [m.name for m in self.app.models]
+
+        def work():
+            reads = {}
+            for name in names:
+                if ticket != self.reads_id:
+                    return
+                try:
+                    reads[name] = context_of(show_model(host, name))
+                except (OllamaError, ValueError, TypeError):
+                    pass
+
+            def show():
+                if ticket == self.reads_id:
+                    self.reads = reads
+                    self._draw()
+            self.app.call(show)
+        threading.Thread(target=work, daemon=True).start()
 
     def _server_context(self):
         """Context size Ollama gives a model unless it says otherwise, or None if not known."""
@@ -208,12 +250,20 @@ class PiPage(SkillLists, ttk.Frame):
             else "Pi is installed" if self.version == "?" else f"Pi {self.version}" + (
                 f"   ·   {newest} is available" if newer else "   ·   up to date" if newest else "") + (
                 f"   ·   starts with {self.default[1]}" if self.default[1] else ""))
+        if not self.info.cget("text"):
+            self.info.configure(text=f"Settings folder: {pi.agent_dir()}")
         if self.version == "":
             self.copy_btn.pack(side="right")
         else:
             self.copy_btn.pack_forget()
 
         # Models: what Ollama has, then what only Pi still lists.
+        installed = {m.name for m in app.models}
+        given, self.short = self._server_context(), {}
+        for name, entry in self.in_pi.items():
+            wanted, reads = entry.get("contextWindow"), self.reads.get(name) or given
+            if name in installed and isinstance(wanted, int) and reads and wanted > reads:
+                self.short[name] = wanted
         speeds = app._latest_speeds()
         rows = []
         for m in app.models:
@@ -222,23 +272,22 @@ class PiPage(SkillLists, ttk.Frame):
                                           ("thinking", "thinking")) if key in m.capabilities]
             rows.append(self._model_row(
                 m.name, entry, speeds.get(m.name), ", ".join(can) or "—",
-                "" if not m.capabilities or "tools" in m.capabilities
-                else "Can't use tools, so Pi can only chat with it"))
-        installed = {m.name for m in app.models}
+                f"⚠ Ollama reads only {self.reads.get(m.name) or given:,}" if m.name in self.short
+                else "" if not m.capabilities or "tools" in m.capabilities
+                else "Can't use tools, so Pi can only chat with it",
+                "error" if m.name in self.short else None))
         for name, entry in self.in_pi.items():
             if name not in installed and app.models:
                 rows.append(self._model_row(name, entry, None, "—", "Not installed in Ollama", "error"))
         self.tables["models"].set_rows(rows)
         text = self.problem or (f"{len(self.in_pi)} of these are in Pi's models.json. Pick a model and "
                                 "add it; in Pi, choose it with /model.")
-        given = self._server_context()
-        wanted = max((e["contextWindow"] for e in self.in_pi.values()
-                      if isinstance(e.get("contextWindow"), int)), default=0)
-        self.short = bool(given and wanted > given)
         if self.short:
-            text += (f"\n⚠ Pi expects up to {wanted:,} tokens of context, but Ollama gives models {given:,} unless "
-                     "they have their own setting, and silently drops the rest. Raise OLLAMA_CONTEXT_LENGTH under Tuning > Server settings.")
+            count = len(self.short)
+            text += (f"\n⚠ Pi may send {'a model' if count == 1 else f'{count} models'} more context than Ollama "
+                     "reads. Ollama silently drops the rest, so Pi forgets things. Press Fix context.")
         self.captions["models"] = text
+        self._draw_servers()
 
         rows = []
         for p in self.packages:
@@ -319,6 +368,12 @@ class PiPage(SkillLists, ttk.Frame):
         self.add_btn.configure(text="Set context" if added else "Add to Pi")
         enable(self.add_btn, name in installed and not self.problem)
         enable(self.add_all_btn, installed - set(self.in_pi) and not self.problem)
+        enable(self.fix_btn, self.short and not self.working)
+        enable(self.folders_btn, not self.working)
+        server = self.tables["servers"].selected() in self.servers
+        enable(self.change_server_btn, server and not self.working)
+        enable(self.remove_server_btn, server and not self.working)
+        enable(self.file_btn, os.path.exists(self._models_file()))
         enable(self.default_btn, added and self.default != (self.provider, name) and not self.problem)
         enable(self.remove_btn, added and not self.problem)
         package = self._package()
@@ -372,7 +427,7 @@ class PiPage(SkillLists, ttk.Frame):
 
     # ---- models ----
 
-    def _change(self, job, message, context=False):
+    def _change(self, job, message, names=()):
         """Change one of Pi's files, which is quick, and show the result."""
         try:
             job()
@@ -380,8 +435,8 @@ class PiPage(SkillLists, ttk.Frame):
             self.app.notify(str(e), "error")
             return
         self._draw()
-        short = context and self.short
-        self.app.notify(message + (" Ollama's context is too small, see the Pi page." if short else ""),
+        short = any(name in self.short for name in names)
+        self.app.notify(message + (" But Ollama reads less: press Fix context on the Pi page." if short else ""),
                         "warn" if short else "ok")
 
     def add(self, names):
@@ -395,7 +450,28 @@ class PiPage(SkillLists, ttk.Frame):
         size = min(context, models[0].context_length or context)
         self._change(lambda: pi.add_models(self.app.host, models, context),
                      f"Pi now uses {size:,} tokens of context for {label}." if known
-                     else f"Added {label} to Pi. In Pi, type /model to choose.", context=True)
+                     else f"Added {label} to Pi. In Pi, type /model to choose.", names=[m.name for m in models])
+
+    def fix_context(self):
+        """Give the models in Ollama the context size that Pi expects."""
+        wanted, host = dict(self.short), self.app.host
+        if not wanted or not messagebox.askyesno("Fix context", (
+                "Store Pi's context size in these Ollama models?\n\n"
+                + "\n".join(f"{name}: {size:,} tokens" for name, size in wanted.items())
+                + "\n\nOther programs and new benchmarks will use it too. It takes more memory, so models can "
+                  "get slower. Updating or reinstalling a model in Ollama undoes it.\n\n"
+                  "To use less memory instead, press No and choose a smaller size with Set context."),
+                parent=self.app):
+            return
+
+        def job(progress):
+            for name, size in wanted.items():
+                if self.stop_event.is_set():
+                    raise pi.PiStopped()
+                progress(f"Changing {name}…")
+                set_context(host, name, size)
+        self._work("Changing the context size…", job, lambda _result: (
+            f"Ollama now reads as much as Pi sends for {len(wanted)} model{'' if len(wanted) == 1 else 's'}."))
 
     def add_selected(self):
         self.add([self.tables["models"].selected()])
@@ -420,6 +496,110 @@ class PiPage(SkillLists, ttk.Frame):
         self._change(lambda: pi.remove_model(self.app.host, name),
                      f"Removed {name} from Pi. It is still installed in Ollama." if any(
                          m.name == name for m in self.app.models) else f"Removed {name} from Pi.")
+
+    # ---- servers in models.json ----
+
+    @staticmethod
+    def _models_file():
+        return os.path.join(pi.agent_dir(), "models.json")
+
+    def _draw_servers(self):
+        rows, self.servers, problem = [], {}, ""
+        try:
+            servers, signed_in = pi.servers(), pi.signed_in()
+            for name, server in servers.items():
+                kind, text = pi.read_key(server.get("apiKey"))
+                token, bad = {pi.NO_TOKEN: "None", pi.TOKEN: "Saved", pi.VARIABLE: f"From {text}",
+                              pi.WRITTEN: "Command or mixed text"}[kind], False
+                if name in signed_in:
+                    token = "Pi uses the login from /login"
+                elif kind == pi.VARIABLE and not os.environ.get(text):
+                    token, bad = f"{text} is not set", True
+                models = [str(m.get("id")) for m in pi.chat_models(server)]
+                rows.append({"id": name, "sort": {}, "tags": ("error",) if bad else (), "cells": {
+                    "name": name, "url": server.get("baseUrl") or "Pi's own", "api": server.get("api") or "—",
+                    "token": token, "models": ", ".join(models) or "—"}})
+            self.servers = servers
+        except pi.PiError as e:
+            rows, problem = [], str(e)
+        self.tables["servers"].set_rows(rows)
+        self.captions["servers"] = (problem or "Servers that Pi can use besides its own, such as llama.cpp, LM Studio, "
+                                    "vLLM or one that needs a token.") + f"\n{self._models_file()}"
+
+    def add_server(self):
+        ServerDialog(self.app, "", {}, self._save_server)
+
+    def change_server(self):
+        name = self.tables["servers"].selected()
+        if name in self.servers:
+            ServerDialog(self.app, name, self.servers[name], self._save_server)
+
+    def _save_server(self, name, url, api, key, models, new):
+        """Returns what went wrong, if anything."""
+        try:
+            pi.save_server(name, url, api, key, models, new)
+        except pi.PiError as e:
+            return str(e)
+        self._draw()
+        self.tables["servers"].select(name)
+        self.app.notify(f"{'Added' if new else 'Changed'} {name}. In Pi, type /model to choose a model.", "ok")
+        return ""
+
+    def remove_server(self):
+        name = self.tables["servers"].selected()
+        if name not in self.servers:
+            return
+        default = "Pi starts with a model from it. " if self.default[0] == name else ""
+        if messagebox.askyesno("Remove server", f"Remove {name}, its token and its models from Pi?\n\n{default}"
+                               "The previous models.json stays next to it as models.json.bak.",
+                               icon="warning", default="no", parent=self.app):
+            self._change(lambda: pi.remove_server(name), f"Removed {name} from Pi.")
+
+    def open_models_file(self):
+        try:
+            self.app.open_path(self._models_file())
+        except OSError as e:
+            self.app.notify(f"Could not open models.json. {e}", "error")
+
+    # ---- where Pi keeps its files ----
+
+    def change_folders(self):
+        FoldersDialog(self.app, self._save_folders)
+
+    def _save_folders(self, values):
+        """Returns whether the window can close."""
+        old = pi.agent_dir()
+        changed = {name: value for name, value in values.items()
+                   if value != (pi_places.current(name)[0] or "")}
+        if not changed:
+            return True
+        if self.app.running:
+            self.app.notify("Wait for the test to finish before changing Pi's folders.", "warn")
+            return False
+        new = values[pi_places.AGENT] or pi_places.default(pi_places.AGENT)
+
+        def used(folder):
+            return any(os.path.exists(os.path.join(folder, f)) for f in ("settings.json", "models.json"))
+        copy = False
+        if pi_places.AGENT in changed and used(old) and not used(new):
+            copy = messagebox.askyesnocancel(
+                "Pi's folders", f"{new} has no Pi settings yet.\n\nCopy your settings, models, packages, skills, "
+                f"logins and chats there? The originals stay in {old}.\n\nNo starts with empty settings.",
+                parent=self.app)
+            if copy is None:
+                return False
+
+        def job(progress):
+            for folder in filter(None, changed.values()):
+                os.makedirs(folder, exist_ok=True)
+            if copy:
+                progress(f"Copying to {new}…")
+                pi_places.copy_settings(old, new)
+            for name, value in changed.items():
+                pi_places.save(name, value)
+        self._work("Changing Pi's folders…", job, lambda _result: (
+            f"Pi's settings are in {pi.agent_dir()}. Restart Pi in a new terminal to use the change."))
+        return True
 
     # ---- Pi and its packages ----
 
