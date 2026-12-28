@@ -66,7 +66,7 @@ class Picks(unittest.TestCase):
 
 class Benchmark(unittest.TestCase):
     def test_run_save_and_load(self):
-        with FakeOllama(vram=lambda o: 250) as fake, tempfile.TemporaryDirectory() as out:
+        with FakeOllama(vram=lambda o: 25 * 10**7) as fake, tempfile.TemporaryDirectory() as out:
             steps = []
             model = list_models(fake.host)[0]
             result = run_model(fake.host, model, runs=2, smartness=True, long_input=True,
@@ -74,7 +74,7 @@ class Benchmark(unittest.TestCase):
             self.assertEqual(len(steps), count_steps(["a", "b", "c"], 2, True, True))
             self.assertIsNone(result["error"])
             self.assertTrue(result["long_input"]["passed"])
-            self.assertEqual(result["memory"]["vram_bytes"], 250)
+            self.assertEqual(result["memory"]["vram_bytes"], 25 * 10**7)
             saved = report.write_reports([result], out, fake.host, 2, note="first  try <b>")
             loaded = report.load_report(saved["dir"])
             self.assertEqual(loaded["note"], "first try <b>")

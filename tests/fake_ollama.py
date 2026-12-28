@@ -79,7 +79,7 @@ class FakeOllama:
                 except ValueError as e:
                     self._send({"error": str(e)}, status=500)
                     return
-                fake.loaded = {"name": body["model"], "size": 1000, "size_vram": fake.vram(options),
+                fake.loaded = {"name": body["model"], "size": fake.vram(options) + 100, "size_vram": fake.vram(options),
                                "context_length": options.get("num_ctx", 8192)}
                 found = re.search(r"opens with code (\d+)", prompt)
                 text = (fake.reply(prompt) if fake.reply else None) or (

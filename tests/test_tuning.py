@@ -9,7 +9,7 @@ from model_testing.ollama_client import Cancelled, list_models
 from model_testing.report import write_reports
 from model_testing.tuning import (
     clean, describe, fit_note, Hardware, load_measured, measurement, recommend, recommend_all,
-    save_measured)
+    hints, save_measured)
 from tests.fake_ollama import FakeOllama
 
 HW = Hardware("GPU", 4 * 2**30, 32 * 2**30, 10)
@@ -29,7 +29,8 @@ class Recommend(unittest.TestCase):
 
     def test_auto_tune_result_becomes_the_recommendation(self):
         size, best = 3 * 10**9, {"num_ctx": 8192, "num_gpu": 20}
-        m = measurement({"options": best, "speed": 16.6, "gpu_percent": 80.0}, size, HW)
+        trial = {"why": "x", "options": best, "speed": 16.6, "gpu_percent": 80.0, "error": None}
+        m = measurement({"best": trial, "trials": [trial]}, size, HW)
         m["when"] = "20261227T120000Z"
         with tempfile.TemporaryDirectory() as out:
             def ask(size=size, hw=HW, measured={"m": m}):
@@ -51,6 +52,7 @@ class Recommend(unittest.TestCase):
             self.assertEqual(ask(size + 300).options, best)  # only a stored setting changed
             self.assertEqual(ask(hw=Hardware("GPU", HW.vram_bytes, HW.ram_bytes - 10**8, 10)).options, best)
             self.assertTrue(ask(measured={}).reason.startswith("Estimate"))
+            self.assertIn("older version", ask(measured={"m": {**m, "trials": []}}).reason)
             self.assertIn("model has changed", ask(size + 10**8).reason)
             for hw in (Hardware("GPU", 8 * 2**30, HW.ram_bytes, 10),
                        Hardware("GPU", HW.vram_bytes, HW.ram_bytes // 2, 10)):
@@ -65,7 +67,8 @@ class Recommend(unittest.TestCase):
             self.assertIn("ran out of GPU memory", ask().reason)
 
     def test_reports_show_the_auto_tune_result(self):
-        m = measurement({"options": {"num_ctx": 4096}, "speed": 9.0, "gpu_percent": None}, 10**9, HW)
+        trial = {"why": "x", "options": {"num_ctx": 4096}, "speed": 9.0, "gpu_percent": None, "error": None}
+        m = measurement({"best": trial, "trials": [trial]}, 10**9, HW)
         with FakeOllama() as fake, tempfile.TemporaryDirectory() as out, \
                 mock.patch("model_testing.report.detect_hardware", return_value=HW):
             result = {"model": "tiny:1b", "size_bytes": 10**9, "prompts": [], "error": None}
@@ -78,6 +81,21 @@ class Recommend(unittest.TestCase):
         self.assertFalse(fit_note(10**11, HW)[0])
         self.assertIn("fast", fit_note(2 * 10**9, HW)[1])
         self.assertTrue(fit_note(10**11, Hardware())[0])  # unknown memory: don't block
+
+    def test_hints(self):
+        shown = {"model_info": {"x.block_count": 30}, "serving_context_length": 8192}
+        hw = Hardware("GPU", 4 * 2**30, 32 * 2**30, 10, 14)
+        found = hints(shown, hw, 18 * 10**9, 262144)
+        self.assertIn("Blank = 8,192", found["num_ctx"])
+        self.assertIn("up to 262,144", found["num_ctx"])
+        self.assertIn("30 layers. Too big", found["num_gpu"])
+        self.assertIn("10 main cores, 14 threads in all; try 6 to 10", found["num_thread"])
+        stored = hints({**shown, "parameters": "num_thread   8\nnum_gpu 0"}, hw)
+        self.assertIn("Blank = 8, stored", stored["num_thread"])
+        self.assertIn("Blank = 0, stored", stored["num_gpu"])
+        remote = hints(None, None, 10**9)
+        self.assertNotIn("GPU", remote["num_gpu"])
+        self.assertNotIn("computer", remote["num_thread"])
 
     def test_clean(self):
         self.assertEqual(clean({"num_ctx": " 4096 ", "num_gpu": "", "junk": 1}), {"num_ctx": 4096})
@@ -98,7 +116,7 @@ class AutoTune(unittest.TestCase):
                 raise ValueError("out of memory")
             return (5 if o.get("num_gpu") == 0 else 10) + (3 if o.get("num_thread") == 8 else 0) \
                 - (4 if o["num_ctx"] > 8192 else 0)
-        result = self.tune(speed, lambda o: 0 if o.get("num_gpu") == 0 else 500)
+        result = self.tune(speed, lambda o: 0 if o.get("num_gpu") == 0 else 5 * 10**8)
         self.assertEqual(result["best"]["options"], {"num_ctx": 8192, "num_thread": 8})
         self.assertIn("out of memory", next(t for t in result["trials"]
                                             if t["options"].get("num_gpu") == 99)["error"])
@@ -106,14 +124,28 @@ class AutoTune(unittest.TestCase):
 
     def test_full_gpu_skips_threads_and_takes_free_context(self):
         result = self.tune(lambda o: 50 if o.get("num_gpu") == 99 else 20,
-                           lambda o: 1000 if o.get("num_gpu") == 99 else 500)
+                           lambda o: 10**9 if o.get("num_gpu") == 99 else 5 * 10**8)
         self.assertEqual(result["best"]["options"], {"num_ctx": 16384, "num_gpu": 99})
         self.assertFalse(any("num_thread" in t["options"] for t in result["trials"]))
 
     def test_keeps_current_settings_when_nothing_is_faster(self):
         mine = {"num_ctx": 16384, "num_gpu": 99}
-        result = self.tune(lambda o: 50, lambda o: 1000, current=mine)
+        result = self.tune(lambda o: 50, lambda o: 10**9, current=mine)
         self.assertEqual(result["best"]["options"], mine)
+
+    def test_split_model_that_looks_all_on_the_gpu(self):
+        """Ollama reports only the GPU part of some split models, and may use few threads."""
+        mine = {"num_ctx": 8192, "num_thread": 8}
+        result = self.tune(lambda o: {None: 9, 6: 14, 8: 15}.get(o.get("num_thread"), 12)
+                           - (2 if o["num_ctx"] > 8192 else 0), lambda o: 6 * 10**7, current=mine)
+        self.assertEqual(result["best"]["options"], mine)
+        self.assertAlmostEqual(result["trials"][0]["gpu_percent"], 6)
+        tried = {t["why"] for t in result["trials"]}
+        self.assertLessEqual({"CPU only", "10 CPU threads", "6 CPU threads", "Twice the context"}, tried)
+
+    def test_faster_settings_with_too_little_context_do_not_win(self):
+        result = self.tune(lambda o: 50 if o["num_ctx"] < 8192 else 10, current={"num_ctx": 2048})
+        self.assertGreaterEqual(result["best"]["options"]["num_ctx"], 8192)
 
     def test_nothing_works(self):
         def fail(o):

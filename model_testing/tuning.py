@@ -11,25 +11,22 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import NamedTuple
 
-from .ollama_client import create_model
+from .ollama_client import built_in, context_of, create_model, layers_of
 
 # key, label, minimum, maximum, explanation
 OPTIONS = [
     ("num_ctx", "Context (tokens)", 512, 1048576,
-     "How much text the model can keep in view. Smaller uses less memory, which leaves "
-     "more room for the model on the GPU. Too small and long chats or files get cut off."),
+     "Text the model can keep in view. Less leaves more room on the GPU, but cuts off long chats."),
     ("num_gpu", "GPU layers", 0, 999,
-     "How many model layers go on the GPU. 99 = all of them (fastest, but fails if they "
-     "do not fit), 0 = CPU only. Blank lets Ollama decide."),
+     "Layers of the model on the GPU. 99 = all (fastest, but fails if they don't fit), 0 = CPU only."),
     ("num_thread", "CPU threads", 1, 512,
-     "CPU threads for the part of the model not on the GPU. More is not always faster: "
-     "slow efficiency cores can hold the others back."),
+     "For the part of the model not on the GPU. More is not always faster: slow cores hold others back."),
 ]
 _LIMITS = {key: (label, lo, hi) for key, label, lo, hi, _ in OPTIONS}
 
 HOW_TO = """\
 IN THIS APP
-On "Per model", pick a model, type values (blank = default) and click Apply, or click
+On "Per model", pick a model, type values (blank = Ollama decides, not 0) and click Apply, or click
 "Use recommended". Benchmarks use these settings while "My tuning settings" is ticked on
 the Run page. They are saved in tuning.json and do not affect other programs.
 Recommendations start as estimates from your hardware. "Auto-tune" finds the fastest
@@ -61,6 +58,7 @@ class Hardware:
     vram_bytes: int = 0
     ram_bytes: int = 0
     fast_cores: int = 0
+    threads: int = 0  # all the CPU can run, slow cores included
 
     def describe(self) -> str:
         gpu = (f"{self.gpu_name} ({self.vram_bytes / 2**30:.0f} GB)" if self.vram_bytes
@@ -89,7 +87,7 @@ def _fast_cores() -> int:
 
 
 def detect_hardware() -> Hardware:
-    hw = Hardware(fast_cores=_fast_cores())
+    hw = Hardware(fast_cores=_fast_cores(), threads=os.cpu_count() or 0)
     try:
         out = subprocess.run(
             ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
@@ -256,15 +254,69 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")  # like benchmark folders
 
 
-def measurement(best: dict, size_bytes: int, hw: Hardware) -> dict:
-    """What to remember about the best trial of an auto-tune."""
+def hints(shown: dict | None, hw: Hardware | None, size_bytes: int = 0,
+          context_length: int | None = None) -> dict[str, str]:
+    """What a blank field means and which values make sense, per option.
+
+    `shown` is Ollama's description of the model, None if not known (yet). `hw` is None if
+    Ollama runs on another computer.
+    """
+    shown = shown or {}
+
+    def blank(key: str, otherwise: str) -> str:
+        value = built_in(shown, key)
+        return f"Blank = {value}, stored in this model." if value is not None else otherwise
+
+    serving = context_of(shown)
+    context = blank("num_ctx", f"Blank = {serving:,}, Ollama's default here." if serving
+                    else "Blank = Ollama's default.")
+    if context_length:
+        context += f" This model allows up to {context_length:,}."
+
+    gpu = blank("num_gpu", "Blank = Ollama puts on what fits.")
+    layers = layers_of(shown)
+    if layers:
+        gpu += f" This model has {layers} layers."
+    if hw and not hw.vram_bytes:
+        gpu += " No NVIDIA GPU was found."
+    elif hw and size_bytes:
+        sizes = f"{size_bytes / 1e9:.1f} GB model, {hw.vram_bytes / 2**30:.0f} GB GPU"
+        gpu += (f" Too big to fit whole ({sizes})." if size_bytes >= hw.vram_bytes
+                else f" It may fit whole ({sizes}).")
+
+    threads = blank("num_thread", "Blank = Ollama decides, sometimes far too few.")
+    if hw and hw.fast_cores:
+        low = max(1, hw.fast_cores - 4)
+        span = f"{low} to {hw.fast_cores}" if low < hw.fast_cores else f"{low}"
+        total = f", {hw.threads} threads in all" if hw.threads else ""
+        threads += f" This computer has {hw.fast_cores} main cores{total}; try {span}."
+    return {"num_ctx": context, "num_gpu": gpu, "num_thread": threads}
+
+
+def fmt_day(when: str) -> str:
+    """The local date of a saved time, such as "Dec 27, 2026"."""
+    day = datetime.strptime(when, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc).astimezone()
+    return f"{day:%b} {day.day}, {day.year}"
+
+
+def _trial(t: dict) -> dict:
+    return {"why": str(t["why"]), "options": clean(t["options"]), "error": t["error"] and str(t["error"]),
+            **{k: None if t[k] is None else float(t[k]) for k in ("speed", "gpu_percent")}}
+
+
+def measurement(result: dict, size_bytes: int, hw: Hardware) -> dict:
+    """What to remember about an auto-tune: the best trial, and all it tried."""
+    best = result["best"]
     return {"options": best["options"], "speed": best["speed"], "gpu_percent": best["gpu_percent"],
+            "trials": [_trial(t) for t in result["trials"]],
             "when": _now(), "size_bytes": size_bytes, "gpu_name": hw.gpu_name,
             "vram_bytes": hw.vram_bytes, "ram_bytes": hw.ram_bytes, "fast_cores": hw.fast_cores}
 
 
 def _outdated(name: str, m: dict, size_bytes: int, hw: Hardware, failures: list[tuple]) -> str:
     """Why an auto-tune result no longer counts, or "" if it does."""
+    if not m["trials"]:  # saved before trials were kept, when split models were misjudged
+        return "it came from an older version that could pick slow settings"
     if abs(m["size_bytes"] - size_bytes) > 1e6:  # changing a stored setting adds a few bytes
         return "the model has changed"
     if ((m["gpu_name"], m["vram_bytes"], m["fast_cores"]) != (hw.gpu_name, hw.vram_bytes, hw.fast_cores)
@@ -286,8 +338,7 @@ def recommend_all(models: list[tuple], hw: Hardware, out_dir: str, measured: dic
     for name, size_bytes, context_length in models:
         note, m = "", measured.get(name)
         if m:
-            when = datetime.strptime(m["when"], "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc).astimezone()
-            day = f"{when:%b} {when.day}, {when.year}"
+            day = fmt_day(m["when"])
             problem = _outdated(name, m, size_bytes, hw, failures)
             if not problem:
                 found[name] = Recommendation(
@@ -314,6 +365,7 @@ def load_measured(path: str) -> dict[str, dict]:
         try:
             datetime.strptime(m["when"], "%Y%m%dT%H%M%SZ")
             found[name] = {"options": clean(m["options"]), "when": m["when"],
+                           "trials": [_trial(t) for t in m.get("trials") or []],
                            "speed": float(m["speed"]), "gpu_name": str(m["gpu_name"]),
                            "gpu_percent": None if m["gpu_percent"] is None else float(m["gpu_percent"]),
                            **{k: int(m[k]) for k in ("size_bytes", "vram_bytes", "ram_bytes", "fast_cores")}}

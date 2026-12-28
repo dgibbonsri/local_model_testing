@@ -25,7 +25,7 @@ from model_testing.insights import (
 from model_testing.metrics import fmt_gpu, fmt_seconds, fmt_size_gb, fmt_spread, gpu_percent
 from model_testing.models_page import ModelsPage
 from model_testing.pi_page import PiPage
-from model_testing.ollama_client import Cancelled, list_models, OllamaError
+from model_testing.ollama_client import Cancelled, list_models, OllamaError, show_model
 from model_testing.prompts import PROMPTS
 from model_testing.report import (
     current_html, list_reports, load_report, save_note, benchmark_time, write_reports)
@@ -89,6 +89,7 @@ class LauncherApp(tk.Tk):
         self.included = {}         # model name -> ticked on the Run page?
         self.live = {}             # model name -> status text during a benchmark
         self.host = DEFAULT_HOST   # host the model list came from
+        self.shown = {}            # (host, refresh, model) -> Ollama's description of the model
         self.refresh_id = 0        # so a slow, outdated reply is ignored
         self.running = False
         self.stop_event = threading.Event()
@@ -762,15 +763,18 @@ class LauncherApp(tk.Tk):
         self.edit_title.grid(row=0, column=0, columnspan=3, sticky="w")
         self.edit_reason = ttk.Label(edit, text="", style="Muted.TLabel", wraplength=px(900))
         self.edit_reason.grid(row=1, column=0, columnspan=3, sticky="w", pady=(px(2), px(8)))
-        self.tuning_vars = {}
+        self.tuning_vars, self.tuning_hints = {}, {}
         for row, (key, label, _lo, _hi, effect) in enumerate(tuning.OPTIONS, start=2):
             var = self.tuning_vars[key] = tk.StringVar()
             ttk.Label(edit, text=label, style="Card.TLabel").grid(row=row, column=0, sticky="w")
             field = ttk.Entry(edit, textvariable=var, width=10)
             field.grid(row=row, column=1, padx=px(12), pady=px(4))
             field.bind("<Return>", lambda _e: self.apply_tuning())
-            ttk.Label(edit, text=effect, style="Muted.TLabel", font=self.fonts["small"],
-                      wraplength=px(680)).grid(row=row, column=2, sticky="w")
+            about = ttk.Frame(edit, style="Plain.TFrame")
+            about.grid(row=row, column=2, sticky="w")
+            ttk.Label(about, text=effect, style="Muted.TLabel", font=self.fonts["small"]).pack(anchor="w")
+            hint = self.tuning_hints[key] = ttk.Label(about, style="Card.TLabel", font=self.fonts["small"])
+            hint.pack(anchor="w")
         self._button_row(edit, [
             ("Apply", self.apply_tuning, "Accent.TButton"),
             ("Auto-tune…", self.open_autotune),
@@ -889,6 +893,31 @@ class LauncherApp(tk.Tk):
         self.edit_title.configure(text=name or "No models found")
         self.edit_reason.configure(
             text=f"Recommended: {tuning.describe(rec.options)}. {rec.reason}" if name else "")
+        self._show_hints()
+
+    def _show_hints(self):
+        """Explain blank fields for the selected model; Ollama is asked once per model."""
+        model = next((m for m in self.models if m.name == self.tuning_table.selected()), None)
+        if not model:
+            for label in self.tuning_hints.values():
+                label.configure(text="")
+            return
+        host, key = self.host, (self.host, self.refresh_id, model.name)
+        texts = tuning.hints(self.shown.get(key), self.hardware if tuning.is_local(host) else None,
+                             model.size_bytes, model.context_length)
+        for option, label in self.tuning_hints.items():
+            label.configure(text=texts[option])
+        if key in self.shown:
+            return
+        self.shown[key] = None  # being asked
+
+        def work():
+            try:
+                shown = show_model(host, model.name)
+            except (OllamaError, ValueError):
+                return  # the hints just say less
+            self.call(lambda: (self.shown.update({key: shown}), self._show_hints()))
+        threading.Thread(target=work, daemon=True).start()
 
     def _store_tuning(self, changes: dict, message: str):
         updated = {**self.tuning, **changes}
@@ -901,9 +930,9 @@ class LauncherApp(tk.Tk):
         self._refresh_tuning()
         self.notify(message, "ok")
 
-    def store_measurement(self, model, best: dict):
+    def store_measurement(self, model, result: dict):
         """Make an auto-tune result the recommendation for its model."""
-        self.measured[model.name] = tuning.measurement(best, model.size_bytes, self.hardware)
+        self.measured[model.name] = tuning.measurement(result, model.size_bytes, self.hardware)
         try:
             tuning.save_measured(self.measured_path, self.measured)
         except OSError as e:

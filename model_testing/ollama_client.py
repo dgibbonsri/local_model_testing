@@ -173,20 +173,31 @@ def generate(host: str, model: str, prompt: str, timeout: float = 180.0,
     )
 
 
-def loaded_model(host: str, name: str) -> dict | None:
-    """Where Ollama put a loaded model: total and GPU bytes, and its real context size."""
+def loaded_model(host: str, name: str, file_bytes: int = 0) -> dict | None:
+    """Where Ollama put a loaded model: total and GPU bytes, and its real context size.
+
+    Ollama's total leaves out weights the CPU reads straight from the model file, so a split
+    model can look as if it is all on the GPU. The file size corrects that.
+    """
     body, _ = _request_json("GET", f"{host}/api/ps", timeout=10)
     for m in json.loads(body).get("models") or []:
         if name in (m.get("name"), m.get("model")):
-            return {"size_bytes": m.get("size") or 0, "vram_bytes": m.get("size_vram") or 0,
+            size, vram = m.get("size") or 0, m.get("size_vram") or 0
+            # Even with every layer on the GPU, a small part of the file stays off it.
+            if not (vram >= 0.99 * size and vram >= 0.85 * file_bytes):
+                size = max(size, file_bytes)
+            return {"size_bytes": size, "vram_bytes": vram,
                     "context_length": m.get("context_length")}
     return None
 
 
 def block_count(host: str, name: str) -> int | None:
     """Number of layers in a model."""
-    body, _ = _request_json("POST", f"{host}/api/show", {"model": name}, timeout=30)
-    info = json.loads(body).get("model_info") or {}
+    return layers_of(show_model(host, name))
+
+
+def layers_of(shown: dict) -> int | None:
+    info = shown.get("model_info") or {}
     return next((v for k, v in info.items()
                  if k.endswith(".block_count") and isinstance(v, int)), None)
 
@@ -318,11 +329,16 @@ def _parameters(shown: dict) -> list[list[str]]:
     return sorted(line.split(None, 1) for line in (shown.get("parameters") or "").splitlines() if line.strip())
 
 
+def built_in(shown: dict, key: str) -> int | None:
+    """A whole-number setting stored in the model itself."""
+    return next((int(p[1]) for p in _parameters(shown) if p[0] == key and p[-1].strip().isdigit()), None)
+
+
 def context_of(shown: dict) -> int | None:
     """Tokens a model reads when a program doesn't ask for a number, or None if not known."""
     value = shown.get("serving_context_length")  # older versions of Ollama don't tell
     if not isinstance(value, int):
-        value = next((int(p[1]) for p in _parameters(shown) if p[0] == "num_ctx" and p[1].isdigit()), None)
+        value = built_in(shown, "num_ctx")
     return value or None
 
 

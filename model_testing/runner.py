@@ -112,7 +112,7 @@ def run_model(host: str, model: ModelInfo, runs: int = 3,
             log(f"  warmup error: {e}")
         return result
     try:
-        result["memory"] = loaded_model(host, model.name)
+        result["memory"] = loaded_model(host, model.name, model.size_bytes)
     except (OllamaError, ValueError):
         pass  # nice to have; older servers may not report it
 

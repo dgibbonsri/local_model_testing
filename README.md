@@ -72,13 +72,16 @@ The app's **Tuning** page sets context size (`num_ctx`), GPU layers (`num_gpu`) 
 CPU threads (`num_thread`) per model, recommends values for this computer, and
 explains how to make them permanent. "Save as Ollama model" creates a copy with
 the settings built in. Settings are stored in `tuning.json` (not committed).
+Under each field the app says what leaving it blank means (Ollama decides, which is not 0) and
+which values make sense for that model and computer.
 
 Recommendations start as estimates from model size, GPU memory, RAM, CPU cores and
 earlier out-of-memory errors. After an auto-tune, its best result becomes the
 recommendation, whether or not you save it as your settings; "Based on" shows which kind
 each one is. The app returns to the estimate if the model or hardware changes, or if the
-measured settings later run out of GPU memory. Results are kept in `autotune.json` (not
-committed).
+measured settings later run out of GPU memory. Everything auto-tune tried is kept in
+`autotune.json` (not committed) and shown when you open Auto-tune for that model again; any
+row that worked can be saved as your settings.
 
 ## Offline computers
 To use a model on a computer without internet:

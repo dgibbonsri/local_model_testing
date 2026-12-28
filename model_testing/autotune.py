@@ -44,8 +44,12 @@ def autotune(host: str, model: ModelInfo, hw: Hardware, context: int, current: d
             on_trial(trial)
         return trial
 
-    def best(among=None) -> dict | None:
-        worked = [t for t in (among or trials.values()) if t["speed"]]
+    def size(trial: dict) -> int:
+        return trial["options"].get("num_ctx", 0)
+
+    def fastest() -> dict | None:
+        """The fastest so far that has the context the user asked for."""
+        worked = [t for t in trials.values() if t["speed"] and size(t) >= context]
         return max(worked, key=lambda t: t["speed"], default=None)
 
     if current:
@@ -69,27 +73,25 @@ def autotune(host: str, model: ModelInfo, hw: Hardware, context: int, current: d
                     placed.append(attempt({**base, "num_gpu": more}, "More on the GPU"))
         if (share or 0) < 99.5:
             placed.append(attempt({**base, "num_gpu": 0}, "CPU only"))
-    winner = best(placed)
+    winner = fastest()
     if not winner:
-        return {"trials": list(trials.values()), "best": best()}
+        return {"trials": list(trials.values()), "best": None}
 
     # 2. CPU threads, which only matter if part of the model is on the CPU.
     if (winner["gpu_percent"] or 0) < 99.5 and hw.fast_cores:
-        group = [winner]
         for threads in dict.fromkeys(max(1, hw.fast_cores - n) for n in (0, 2, 4)):
-            group.append(attempt({**winner["options"], "num_thread": threads},
-                                 f"{threads} CPU threads"))
-        winner = best(group)
+            attempt({**winner["options"], "num_thread": threads}, f"{threads} CPU threads")
+        winner = fastest()
 
-    # 3. Twice the context, if that costs nothing.
-    if context * 2 <= limit:
-        larger = attempt({**winner["options"], "num_ctx": context * 2}, "Twice the context")
-        if larger["speed"] and larger["speed"] >= CLOSE * winner["speed"]:
-            winner = larger
+    # 3. Twice the context, in case that costs nothing.
+    if size(winner) < context * 2 <= limit:
+        attempt({**winner["options"], "num_ctx": context * 2}, "Twice the context")
 
-    # Never give up context the user asked for, and don't change settings for nothing.
+    # Among those about as fast as the fastest, prefer more context, then the current settings.
+    top = fastest()["speed"]
+    close = [t for t in trials.values() if t["speed"] and size(t) >= context and t["speed"] >= CLOSE * top]
+    winner = max(close, key=lambda t: (size(t), t["speed"]))
     mine = trials.get(_key(current)) if current else None
-    if (mine and mine["speed"] and mine["speed"] >= CLOSE * winner["speed"]
-            and current.get("num_ctx", 0) >= winner["options"]["num_ctx"]):
+    if mine in close and size(mine) >= size(winner):
         winner = mine
     return {"trials": list(trials.values()), "best": winner}
