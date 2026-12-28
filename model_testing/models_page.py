@@ -69,6 +69,7 @@ class ModelsPage(ttk.Frame):
             self.nav[key].pack(side="left", padx=(0, px(4)))
         self.remove_btn = ttk.Button(top, text="Remove…", style="Danger.TButton",
                                      command=self.remove)
+        self.pi_btn = ttk.Button(top, text="Add to Pi", command=self.add_to_pi)
         self.filters = ttk.Frame(top, style="Plain.TFrame")
         self.hide_btn = ttk.Button(self.filters, command=self.toggle_chinese)
         self.hide_btn.pack(side="right")
@@ -118,6 +119,7 @@ class ModelsPage(ttk.Frame):
             table.pack_forget()
         self.view = key
         self.remove_btn.pack_forget()
+        self.pi_btn.pack_forget()
         self.filters.pack_forget()
         self.details.pack_forget()
         self.folder_buttons.pack_forget()
@@ -126,6 +128,7 @@ class ModelsPage(ttk.Frame):
             self.details.pack(side="bottom", anchor="w", pady=(px(8), 0))
         elif key == "installed":
             self.remove_btn.pack(side="right")
+            self.pi_btn.pack(side="right", padx=px(8))
         elif key == "folder":
             self.folder_buttons.pack(side="right")
             self._draw()  # the folder may have changed, for example a USB stick was plugged in
@@ -235,6 +238,7 @@ class ModelsPage(ttk.Frame):
         self.captions["installed"] = (f"{len(app.models)} models, {total / 1e9:.0f} GB. Tokens/sec is from "
                                       "each model's newest benchmark.")
         self.remove_btn.configure(state="normal" if app.models else "disabled")
+        self.pi_btn.configure(state="normal" if app.models else "disabled")
 
         self.folder_table.set_rows({
             "id": m.name, "tags": () if m.complete else ("error",), "sort": {"size": m.size_bytes},
@@ -282,7 +286,9 @@ class ModelsPage(ttk.Frame):
         if not chosen:
             return
         inside = os.path.join(chosen, os.path.basename(self.app.offline_dir))
-        if not list_folder(chosen) and list_folder(inside):
+        def used(folder):
+            return list_folder(folder) or os.path.isdir(os.path.join(folder, "pi"))
+        if not used(chosen) and used(inside):
             chosen = inside  # picked the folder, or USB stick, that the copy is in
         self.folder = os.path.normpath(chosen)
         self._save_setting("offline_folder", self.folder)
@@ -435,6 +441,11 @@ class ModelsPage(ttk.Frame):
         for button in (self.install_btn, self.download_btn, self.install_folder_btn, self.folder_btn):
             button.configure(state="disabled" if on else "normal")
         self.stop_btn.configure(state="normal" if on else "disabled")
+
+    def add_to_pi(self):
+        name = self.table.selected()
+        if name:
+            self.app.pi_page.add([name])
 
     # ---- remove ----
 

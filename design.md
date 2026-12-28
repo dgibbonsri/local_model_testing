@@ -59,7 +59,14 @@ python -m model_testing [--host URL] [--runs N] [--timeout SEC]
   renaming the result. Needs no admin rights and gives the same model ID as online.
 - `model_testing/autotune.py` — search for the fastest settings.
 - `model_testing/tuning.py` — hardware detection, recommendations, saved settings.
-- `launcher.py`, `ui.py`, `models_page.py`, `autotune_dialog.py` — desktop app.
+- `model_testing/pi.py` — the Pi coding agent: runs its commands for updates and packages, edits
+  `models.json` and the default model, searches npm.
+- `model_testing/pi_offline.py` — saves Pi and packages with all their npm dependencies (from npm's
+  own lock file), and installs them by serving the folder to npm on 127.0.0.1. Pi's installer and
+  `pi install` do the installing, so the result equals an online install.
+- `model_testing/skills.py` — Pi's skills: finds installed ones, searches skills.sh, downloads from
+  GitHub, copies to and from the offline folder.
+- `launcher.py`, `ui.py`, `models_page.py`, `pi_page.py`, `skills_page.py`, `autotune_dialog.py` — desktop app.
 - `tests/` — unit tests with a fake Ollama server.
 - `model_testing/metrics.py` — aggregation.
 - `model_testing/report.py` — saves and loads `results.json`, writes `report.html`.

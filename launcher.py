@@ -24,6 +24,7 @@ from model_testing.insights import (
     best_picks, change_percent, current_smartness, noise_percent, prompt_ids, repeat_noise)
 from model_testing.metrics import fmt_gpu, fmt_seconds, fmt_size_gb, fmt_spread, gpu_percent
 from model_testing.models_page import ModelsPage
+from model_testing.pi_page import PiPage
 from model_testing.ollama_client import Cancelled, list_models, OllamaError
 from model_testing.prompts import PROMPTS
 from model_testing.report import (
@@ -66,6 +67,7 @@ class LauncherApp(tk.Tk):
     tuning_path = os.path.join(ROOT, "tuning.json")
     settings_path = os.path.join(ROOT, "settings.json")
     offline_dir = os.path.join(ROOT, "offline_models")  # until another folder is chosen
+    open_path = staticmethod(open_path)
 
     def __init__(self):
         super().__init__(className="Model-benchmark")
@@ -121,8 +123,9 @@ class LauncherApp(tk.Tk):
                                                                              padx=(0, px(14)))
         self.nav = {}
         for key, label in (("run", "Run"), ("results", "Results"), ("tuning", "Tuning"),
-                           ("models", "Models")):
-            btn = ttk.Button(header, text=label, width=8, command=lambda k=key: self.show_page(k))
+                           ("models", "Models"), ("pi", "Pi")):
+            btn = ttk.Button(header, text=label, width=max(4, len(label)),
+                             command=lambda k=key: self.show_page(k))
             btn.pack(side="left", padx=(0, px(4)))
             self.nav[key] = btn
         self.refresh_btn = ttk.Button(header, text="Refresh", command=self.refresh_models)
@@ -145,7 +148,8 @@ class LauncherApp(tk.Tk):
         body.columnconfigure(0, weight=1)
         self.pages = {}
         for key, build in (("run", self._build_run), ("results", self._build_results),
-                           ("tuning", self._build_tuning), ("models", self._build_models)):
+                           ("tuning", self._build_tuning), ("models", self._build_models),
+                           ("pi", self._build_pi)):
             page = ttk.Frame(body)
             page.grid(row=0, column=0, sticky="nsew")
             build(page)
@@ -157,10 +161,16 @@ class LauncherApp(tk.Tk):
         self.pages[key].tkraise()
         for name, btn in self.nav.items():
             btn.configure(style="NavOn.TButton" if name == key else "Nav.TButton")
+        if key == "pi":
+            self.pi_page.refresh()  # Pi may have changed its files
 
     def _build_models(self, page):
         self.models_page = ModelsPage(page, self)
         self.models_page.pack(fill="both", expand=True)
+
+    def _build_pi(self, page):
+        self.pi_page = PiPage(page, self)
+        self.pi_page.pack(fill="both", expand=True)
 
     def call(self, function):
         """Run something on the main thread; safe to use from worker threads."""
@@ -175,6 +185,8 @@ class LauncherApp(tk.Tk):
             return "Another test is running. Wait for it or stop it first."
         if self.models_page.pulling:
             return "A model is downloading, which would slow the test. Wait for it or stop it."
+        if self.pi_page.working:
+            return "Pi is being changed, which would slow the test. Wait for it or stop it."
         return None
 
     def set_running(self, on: bool):
@@ -843,6 +855,7 @@ class LauncherApp(tk.Tk):
                 "match": "✓ as recommended" if rec and mine == rec else ""}})
         self.tuning_table.set_rows(rows)
         self.models_page.refresh()
+        self.pi_page.refresh()
         self._draw_picks()
         self._draw_models()
 
@@ -1178,8 +1191,15 @@ class LauncherApp(tk.Tk):
                 "Downloading", "Quit and stop the download? It can be continued later.",
                 parent=self):
             return
+        if self.pi_page.working and not messagebox.askyesno(
+                "Pi", "Quit and stop what Pi is doing? A package or update may be left unfinished.",
+                parent=self):
+            return
         self.stop_event.set()
         self.models_page.stop_event.set()
+        self.pi_page.stop_event.set()
+        if self.pi_page.worker:
+            self.pi_page.worker.join(12)  # let it stop Pi before the app is gone
         self.destroy()
 
 

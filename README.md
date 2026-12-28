@@ -10,7 +10,7 @@ standardized performance test per model, and saves structured results.
 ## Quick start
 
 **App (recommended):** double-click `launch.bat` on Windows or run
-`./launch.sh` on Linux/macOS. It has four pages:
+`./launch.sh` on Linux/macOS. It has five pages:
 
 - **Run** - tick the models and prompts to test, then Run. Shows progress, a
   rough time estimate and an optional log. Stop ends a benchmark early and saves the
@@ -28,6 +28,7 @@ standardized performance test per model, and saves structured results.
 - **Models** - models recommended for this computer's GPU and memory, with the speed to
   expect; install or remove models; and save copies for computers without internet (see
   [Offline computers](#offline-computers)).
+- **Pi** - manage the [Pi coding agent](https://pi.dev) on this computer (see [Pi](#pi)).
 
 Shortcuts: F5 refreshes the model list, Ctrl+Enter starts a benchmark, Space ticks a model.
 
@@ -93,6 +94,40 @@ It lives in `model_testing/catalog.py`.
 GPU), mid-range (16 GB) or high-end (32 GB, such as an RTX 5090) computer, or all 50. Use it
 to choose what to download for another computer. "Hide Chinese models" also hides models that another country's company made from a Chinese
 one, such as Bonsai 2 (USA, made from Qwen). These show both countries.
+
+## Pi
+The **Pi** page works on the Pi installation in `~/.pi/agent` (or `PI_CODING_AGENT_DIR`):
+
+- **Models** - add installed Ollama models to Pi's `models.json`, set their context size, remove
+  them, or choose the one Pi starts with. "Add to Pi" is also on **Models** > "Installed".
+- **Packages** and **Find packages** - search npm, install, update and remove packages. Packages
+  run with full access to your computer, so only install ones you trust.
+- **Check for updates** and **Update Pi**. If Pi is missing, the page offers its install command.
+
+- **Skills** and **Find skills** - search [skills.sh](https://skills.sh) or list every skill in a GitHub
+  repository, then install, update and remove them. Pi's own folder, the shared `~/.agents/skills` and
+  the skills inside packages are all shown. Only skills installed with this app can be updated by it.
+  Skills can tell Pi to run programs, so only install ones you trust.
+- **Offline folder** - save Pi, packages and skills for a computer without internet, and install them there.
+  It is the same folder as for Ollama models, so there is one folder to copy:
+  1. With internet: choose the other computer's type under "Save for", then **Save Pi**,
+     **Save my packages** and **Save my skills**. "Save to folder" on the other lists saves a single
+     one. Saving packages needs npm.
+  2. Copy the folder and this app to the other computer.
+  3. There: **Pi** > "Offline folder" > **Change folder…**, then **Install all**.
+
+  Saving Pi includes Node.js and the search tools Pi downloads by itself, so the other computer only
+  needs Python for this app. Only npm packages can be saved, not ones from git. Skills work on
+  any computer, but programs or Python libraries that a skill uses are not included. On Windows, Pi also
+  wants [Git for Windows](https://git-scm.com/download/win), which is not included.
+
+Installing, updating and removing use Pi's own commands. Only models and the default model are
+written directly; everything else in those files is kept, and the previous version is saved next to
+it as `.bak`. A `models.json` with comments in it is left alone.
+
+The context size in `models.json` only tells Pi how much it may send. Ollama decides how much a
+model really reads, and silently drops the rest, so set `OLLAMA_CONTEXT_LENGTH` to at least the same
+number (**Tuning** > "Server settings"). More context uses more memory, which can make models slower.
 
 ## Release date and country
 Ollama provides neither. Known release dates are listed in

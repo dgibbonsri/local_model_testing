@@ -1,0 +1,453 @@
+"""The Pi coding agent on this computer: its version, packages and models.
+
+Packages and updates go through Pi's own commands. Only models.json and the default model in
+settings.json are changed here, because Pi has no command for those.
+"""
+from __future__ import annotations
+
+import contextlib
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass
+
+NPM = "https://registry.npmjs.org"
+PI_PACKAGE = "@earendil-works/pi-coding-agent"
+WEBSITE = "https://pi.dev"
+CONTEXT = 32768         # Pi's own instructions and tools don't leave much room in less
+LOCAL = ("localhost", "127.0.0.1", "::1", "0.0.0.0")
+NPM_NAME = re.compile(r"(@[a-z0-9~-][\w.~-]*/)?[a-z0-9~-][\w.~-]*", re.I)
+SOURCE = re.compile(r"npm:(@[a-z0-9~-][\w.~-]*/)?[a-z0-9~][\w.~-]*(@[\w.^~+-]+)?"
+                    r"|(git:|https://|ssh://)[\w.@:/~+-]+", re.I)
+ANSI = re.compile(r"\x1b(\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\))")
+
+
+class PiError(Exception):
+    pass
+
+
+class PiStopped(Exception):
+    pass
+
+
+@dataclass
+class Package:
+    source: str
+    name: str
+    version: str = ""
+    about: str = ""
+    homepage: str = ""
+    installed: bool = True
+
+    @property
+    def npm_name(self) -> str | None:
+        return _npm_name(self.source)
+
+    @property
+    def pinned(self) -> bool:
+        """Is it held at one version, so that updating leaves it alone?"""
+        return bool(self.npm_name) and "@" in self.source.removeprefix("npm:")[1:]
+
+
+# ---- the program ----
+
+def agent_dir() -> str:
+    return os.path.expanduser(os.environ.get("PI_CODING_AGENT_DIR") or "~/.pi/agent")
+
+
+def find_pi() -> str | None:
+    # An app started from an icon often doesn't have ~/.local/bin on its PATH.
+    return shutil.which("pi") or shutil.which("pi", path=os.pathsep.join(
+        [os.path.expanduser("~/.local/bin"), os.path.join(agent_dir(), "bin")]))
+
+
+def node_folder() -> str:
+    """Where Pi's installer, and this app, put Node.js if the computer has none."""
+    if os.name == "nt":
+        return os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/AppData/Local"), "pi-node")
+    return os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "pi-node")
+
+
+def environment(program: str | None = None) -> dict:
+    """Settings for running Pi, node or npm."""
+    env = dict(os.environ, NO_COLOR="1")
+    env.pop("FORCE_COLOR", None)
+    folders = [os.path.dirname(program)] if program else []
+    own = os.path.join(node_folder(), "current", "" if os.name == "nt" else "bin").rstrip("\\/")
+    if os.path.isdir(own):
+        folders.append(own)
+    elif not shutil.which("node"):  # nvm only adds it to the PATH of terminals
+        def version(path):
+            return [int(n) for n in re.findall(r"\d+", path.split("node")[-1])]
+        folders += sorted(glob.glob(os.path.expanduser("~/.nvm/versions/node/*/bin")),
+                          key=version)[-1:]
+    env["PATH"] = os.pathsep.join([*folders, env.get("PATH", "")])
+    return env
+
+
+def run(args: list[str], on_line=None, should_stop=None, timeout: float = 900, env=None) -> str:
+    """Run a Pi command and return what it printed. `env` has extra settings for it."""
+    pi = find_pi()
+    if not pi:
+        raise PiError("Pi was not found on this computer.")
+    folder = agent_dir()  # relative package paths in settings.json start here
+    os.makedirs(folder, exist_ok=True)
+    return execute([pi, *args], folder, {**environment(pi), **(env or {})}, on_line, should_stop, timeout)
+
+
+def execute(command: list[str], folder: str, env: dict, on_line=None, should_stop=None,
+            timeout: float = 900) -> str:
+    """Run a program in `folder` and return what it printed."""
+    what = os.path.splitext(os.path.basename(command[0]))[0]
+    what = "Pi" if what == "pi" else what
+    extra = ({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt"
+             else {"start_new_session": True})
+    with tempfile.TemporaryFile() as output:  # a file never blocks, so Stop always works
+        try:
+            process = subprocess.Popen(command, cwd=folder, env=env,
+                                       stdin=subprocess.DEVNULL, stdout=output,
+                                       stderr=subprocess.STDOUT, **extra)
+        except OSError as e:
+            raise PiError(f"{what} could not be started. {e}") from e
+
+        def text():
+            output.seek(0)
+            return ANSI.sub("", output.read().decode("utf-8", errors="replace")).replace("\r", "\n")
+
+        end, shown = time.monotonic() + timeout, ""
+        while process.poll() is None:
+            stopped = should_stop and should_stop()
+            if stopped or time.monotonic() > end:
+                _kill(process)
+                if stopped:
+                    raise PiStopped()
+                raise PiError(f"{what} did not finish within {timeout / 60:.0f} minutes.")
+            time.sleep(0.1)
+            if on_line:
+                line = _last_line(_peek(output))
+                if line and line != shown:
+                    shown = line
+                    on_line(line)
+        printed = text()
+    if process.returncode:
+        if re.search(r"\bE404\b", printed):
+            raise PiError("There is no such package on npm. Check the name.")
+        lines = [line.strip() for line in printed.splitlines() if line.strip()]
+        raise PiError(" ".join(lines[-3:])[:500] or f"{what} stopped with code {process.returncode}.")
+    return printed
+
+
+def _peek(output) -> str:
+    """The end of the output so far, without moving the position Pi writes at."""
+    if not hasattr(os, "pread"):
+        return ""
+    size = os.fstat(output.fileno()).st_size
+    return ANSI.sub("", os.pread(output.fileno(), 2000, max(0, size - 2000)).decode(
+        "utf-8", errors="replace"))
+
+
+def _last_line(text: str) -> str:
+    lines = [line.strip() for line in re.split(r"[\r\n]", text) if line.strip()]
+    return lines[-1][:200] if lines else ""
+
+
+def _kill(process) -> None:
+    """Stop Pi and the npm or git it started."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True,
+                       creationflags=subprocess.CREATE_NO_WINDOW)
+    else:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, 15)
+    try:
+        process.wait(5)
+    except subprocess.TimeoutExpired:
+        if os.name == "nt":
+            process.kill()
+        else:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(process.pid, 9)
+        process.wait(5)
+
+
+def version() -> str:
+    printed = run(["--version"], timeout=30)
+    found = re.search(r"\d+\.\d+\.\d+\S*", printed)
+    return found.group() if found else ""
+
+
+# ---- its files ----
+
+def _path(name: str) -> str:
+    return os.path.join(agent_dir(), name)
+
+
+def _read(name: str) -> dict:
+    try:
+        with open(_path(name), encoding="utf-8-sig") as f:
+            text = f.read()
+        data = json.loads(text) if text.strip() else {}
+    except FileNotFoundError:
+        return {}
+    except OSError as e:
+        raise PiError(f"Could not read {name}. {e}") from e
+    except ValueError as e:
+        # Pi allows comments. Saving would lose them, so leave such a file alone.
+        raise PiError(f"{name} has comments or a mistake in it, so this app can't change it. {e}") from e
+    if not isinstance(data, dict):
+        raise PiError(f"{name} is not in the expected form.")
+    return data
+
+
+def _write(name: str, data: dict) -> None:
+    """Replace the file in one step, keeping its permissions and the previous version."""
+    path = os.path.realpath(_path(name))  # it may be a link into a dotfiles folder
+    folder = os.path.dirname(path)
+    temporary = None
+    try:
+        os.makedirs(folder, exist_ok=True)
+        handle, temporary = tempfile.mkstemp(dir=folder, prefix=f".{name}.")  # private: it may hold keys
+        with os.fdopen(handle, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+        if os.path.exists(path):
+            shutil.copymode(path, temporary)
+            shutil.copy2(path, path + ".bak")
+        os.replace(temporary, path)
+    except OSError as e:
+        if temporary:
+            with contextlib.suppress(OSError):
+                os.remove(temporary)
+        raise PiError(f"Could not save {name}. {e}") from e
+
+
+@contextlib.contextmanager
+def _locked(name: str):
+    """Hold the same lock as Pi, which may be running and saving its settings."""
+    lock = _path(name) + ".lock"
+    try:
+        os.makedirs(agent_dir(), exist_ok=True)
+        for attempt in range(20):
+            try:
+                os.mkdir(lock)
+                break
+            except FileExistsError:
+                with contextlib.suppress(OSError):
+                    if time.time() - os.path.getmtime(lock) > 10:  # left by a crash; Pi's own rule
+                        os.rmdir(lock)
+                time.sleep(0.1)
+        else:
+            raise PiError(f"Pi is using {name}. Try again in a moment.")
+    except OSError as e:
+        raise PiError(f"Could not save {name}. {e}") from e
+    try:
+        yield
+    finally:
+        with contextlib.suppress(OSError):
+            os.rmdir(lock)
+
+
+# ---- models ----
+
+def _address(url: str) -> tuple:
+    parts = urllib.parse.urlsplit(url if "://" in url else f"http://{url}")
+    host = (parts.hostname or "").lower()
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    return "local" if host in LOCAL else host, port or (443 if parts.scheme == "https" else 80)
+
+
+def _providers(config: dict) -> dict:
+    providers = config.get("providers", {})
+    if not isinstance(providers, dict) or not all(isinstance(p, dict) for p in providers.values()):
+        raise PiError("models.json is not in the expected form.")
+    return providers
+
+
+def _models(provider: dict) -> list[dict]:
+    models = provider.get("models") or []
+    if not isinstance(models, list) or not all(isinstance(m, dict) for m in models):
+        raise PiError("models.json is not in the expected form.")
+    return models
+
+
+def _is_chat(entry: dict) -> bool:
+    return entry.get("type", "chat") == "chat"
+
+
+def _provider_name(providers: dict, host: str) -> str | None:
+    """The provider that stands for this Ollama server."""
+    return next((name for name, p in providers.items()
+                 if isinstance(p.get("baseUrl"), str) and _address(p["baseUrl"]) == _address(host)
+                 and p.get("api", "openai-completions") == "openai-completions"), None)
+
+
+def ollama_models(host: str) -> tuple[str | None, dict[str, dict]]:
+    """(provider name, model name -> entry) that Pi has for this Ollama server."""
+    providers = _providers(_read("models.json"))
+    name = _provider_name(providers, host)
+    return name, {str(m.get("id")): m for m in _models(providers[name]) if _is_chat(m)} if name else {}
+
+
+def entry_for(model, context: int) -> dict:
+    """How Pi describes a model. `model` is a ModelInfo."""
+    entry = {"id": model.name,
+             "input": ["text", "image"] if "vision" in model.capabilities else ["text"],
+             "contextWindow": min(context, model.context_length or context)}
+    if "thinking" in model.capabilities:
+        entry["reasoning"] = True
+    return entry
+
+
+def add_models(host: str, models: list, context: int = CONTEXT) -> None:
+    """Add models to Pi. For those it already has, only the context size changes."""
+    with _locked("models.json"):
+        config = _read("models.json")
+        providers = _providers(config)
+        name = _provider_name(providers, host)
+        if not name:
+            name, number = "ollama", 2
+            while name in providers:  # stands for another server
+                name, number = f"ollama-{number}", number + 1
+            url = host if "://" in host else f"http://{host}"
+            providers[name] = {"baseUrl": url.rstrip("/") + "/v1", "api": "openai-completions",
+                               "apiKey": "ollama", "models": []}  # Pi wants a key; Ollama ignores it
+            config["providers"] = providers
+        entries = _models(providers[name])
+        known = {m.get("id"): m for m in entries if _is_chat(m)}
+        for model in models:
+            entry = entry_for(model, context)
+            if model.name in known:
+                known[model.name]["contextWindow"] = entry["contextWindow"]
+            else:
+                entries.append(entry)
+        providers[name]["models"] = entries
+        _write("models.json", config)
+
+
+def remove_model(host: str, model: str) -> None:
+    with _locked("models.json"):
+        config = _read("models.json")
+        providers = _providers(config)
+        name = _provider_name(providers, host)
+        if name:
+            providers[name]["models"] = [m for m in _models(providers[name])
+                                         if not (_is_chat(m) and m.get("id") == model)]
+            _write("models.json", config)
+
+
+def default_model() -> tuple[str, str]:
+    """(provider, model) that new Pi sessions start with; empty if not set."""
+    settings = _read("settings.json")
+    return str(settings.get("defaultProvider") or ""), str(settings.get("defaultModel") or "")
+
+
+def set_default(provider: str, model: str) -> None:
+    with _locked("settings.json"):
+        settings = _read("settings.json")
+        settings.update(defaultProvider=provider, defaultModel=model)
+        _write("settings.json", settings)
+
+
+# ---- packages ----
+
+def _npm_name(source: str) -> str | None:
+    if not source.startswith("npm:"):
+        return None
+    found = NPM_NAME.match(source[4:])
+    return found.group() if found else None
+
+
+def clean_source(text: str) -> str:
+    """What the user typed, as a source that Pi understands."""
+    text = text.strip()
+    text = text.removeprefix("pi install ").strip()
+    if NPM_NAME.fullmatch(text) and not text.startswith((".", "~", "-")):
+        text = f"npm:{text}"
+    folder = os.path.expanduser(text)
+    if os.path.isabs(folder) and os.path.exists(folder) and not re.search(r'[%"&|<>^\r\n]', folder):
+        return folder
+    if not SOURCE.fullmatch(text):
+        raise PiError("Type a package name, such as pi-subagents, a git address or the full path of a folder.")
+    return text
+
+
+def _package_folder(source: str) -> str:
+    name = _npm_name(source)
+    if name:
+        return os.path.join(agent_dir(), "npm", "node_modules", *name.split("/"))
+    git = re.fullmatch(r"(?:git:)?(?:(?:https|ssh)://)?(?:[\w.-]+@)?([\w.-]+)[:/](.+?)(?:\.git)?(?:@[^/@]+)?", source)
+    if git and source.startswith(("git:", "https://", "ssh://")):
+        return os.path.join(agent_dir(), "git", git[1], *git[2].split("/"))
+    return os.path.normpath(os.path.join(agent_dir(), os.path.expanduser(source)))
+
+
+def packages() -> list[Package]:
+    listed = _read("settings.json").get("packages") or []
+    found = []
+    for item in listed if isinstance(listed, list) else []:
+        source = item.get("source") if isinstance(item, dict) else item  # a dict also has filters
+        if not isinstance(source, str) or not source:
+            continue
+        folder = _package_folder(source)
+        try:
+            with open(os.path.join(folder, "package.json"), encoding="utf-8") as f:
+                info = dict(json.load(f))
+        except (OSError, ValueError, TypeError):
+            info = {}
+        homepage = info.get("homepage")
+        found.append(Package(source, _npm_name(source) or source, str(info.get("version") or ""),
+                             str(info.get("description") or ""),
+                             homepage if isinstance(homepage, str) else "", os.path.exists(folder)))
+    return found
+
+
+# ---- the npm library ----
+
+def _fetch(url: str) -> dict:
+    try:
+        with urllib.request.urlopen(url, timeout=15) as reply:
+            return dict(json.load(reply))
+    except urllib.error.HTTPError as e:
+        raise PiError(f"The npm library answered with error {e.code}.") from e
+    except (OSError, ValueError, TypeError) as e:
+        raise PiError(f"Could not reach the npm library. {getattr(e, 'reason', e)}") from e
+
+
+def latest_version(npm_name: str) -> str:
+    return str(_fetch(f"{NPM}/{npm_name.replace('/', '%2F')}/latest").get("version") or "")
+
+
+def is_newer(latest: str, current: str) -> bool:
+    def key(text):
+        main, _, pre = text.partition("+")[0].partition("-")
+        return [int(n) for n in re.findall(r"\d+", main)], not pre
+    return bool(latest and current) and key(latest) > key(current)
+
+
+def search_packages(words: str) -> list[dict]:
+    """Pi packages on npm, most used first when no words are given."""
+    query = urllib.parse.urlencode({"text": f"keywords:pi-package {words}".strip(), "size": 50})
+    found = []
+    for item in _fetch(f"{NPM}/-/v1/search?{query}").get("objects") or []:
+        info = item.get("package") or {}
+        if not NPM_NAME.fullmatch(str(info.get("name") or "")):
+            continue
+        links = info.get("links") or {}
+        found.append({"name": info["name"], "version": str(info.get("version") or ""),
+                      "about": " ".join(str(info.get("description") or "").split()),
+                      "date": str(info.get("date") or "")[:10],
+                      "by": str((info.get("publisher") or {}).get("username") or ""),
+                      "downloads": int((item.get("downloads") or {}).get("monthly") or 0),
+                      "page": str(links.get("npm") or f"https://www.npmjs.com/package/{info['name']}")})
+    return found
