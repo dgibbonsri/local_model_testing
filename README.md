@@ -80,6 +80,9 @@ measured settings later run out of GPU memory. Everything auto-tune tried is kep
 `autotune.json` (not committed) and shown when you open Auto-tune for that model again; any
 row that worked can be saved as your settings.
 
+Auto-tune needs the context size you want to use; "compare up to" also tests every common size up to that one, to
+show what more context costs. You can leave out trying GPU layers or CPU threads to save time.
+
 **Auto-tune several…** does this for all the models you tick, one after another; those without a usable
 result start ticked. Each result is kept as soon as its model is done, so you can skip a model or stop at any time.
 At the end, one button saves the best settings for all of them.
@@ -178,18 +181,29 @@ environment variables, elsewhere in your shell's startup file (such as `~/.bashr
 your settings to a new, empty folder and leaves the originals. Pi itself stays where it is installed.
 Open a new terminal afterwards. A folder given only with `pi --agent-dir` can't be detected.
 
-Installing, updating and removing use Pi's own commands. Only servers, models and the default model are
-written directly; everything else in those files is kept, and the previous version is saved next to
+Installing, updating and removing use Pi's own commands. Only servers, models, the default model and when to
+summarize are written directly; everything else in those files is kept, and the previous version is saved next to
 it as `.bak`. A `models.json` with comments in it is left alone.
 
-The context size in `models.json` only tells Pi how much it may send. Ollama decides how much a
-model really reads, and silently drops the rest. The page asks Ollama for the real number and warns
-when it is smaller than Pi's. **Add to Pi** and **Change context…** therefore set the size in both places,
-unless you untick the box for Ollama. **Fix all contexts…** appears when some differ, and stores Pi's number
-in those Ollama models (as `num_ctx`), without admin rights. It applies to every program that uses the model
-and to new benchmarks, until the model is updated or reinstalled. More context uses more memory, which can
-make models slower; to avoid that, pick a smaller size with **Change context…**. To change all models at once,
-set `OLLAMA_CONTEXT_LENGTH` instead (**Tuning** > "Server settings").
+### Context in Pi
+Pi sends its own instructions, and those of every package and skill, before you type anything. When you open the
+Pi page, the app measures how much that is: it starts Pi in temporary folders, once with each package, against a
+stand-in server. No model runs and Pi's files stay as they are. **Packages** shows the estimated tokens per
+package under "Context used". Removing packages you don't use lets models run with a smaller, faster context.
+
+**Add to Pi**, **Change context…** and **Set all contexts…** list the sizes with what is left for the chat and the
+speed auto-tune measured, if it tried that size. The suggestion is the tuned size if that leaves at least 8,192 tokens
+for the chat, or else the smallest common size that does. Saving changes three things:
+
+- `models.json`: how much Pi may send.
+- The Ollama model, unless you untick the box: the same size, because Ollama silently drops what doesn't fit, plus
+  the best known CPU threads and GPU layers, because Pi can't pass those on. GPU layers are left to Ollama when the
+  context is bigger than what they were tuned for. This applies to every program that uses the model, until it is
+  updated or reinstalled.
+- Pi's `settings.json` (`compaction.modelOverrides`): when to summarize a chat. Pi's default is when fewer than 16,384
+  tokens are free, which with a small context would be all the time.
+
+The page warns when Ollama reads less than Pi may send, or when Pi's own instructions already fill a model's context.
 
 ## Release date and country
 Ollama provides neither. Known release dates are listed in

@@ -51,8 +51,10 @@ class FakeOllama:
                     self._send({"model_info": {"test.block_count": 40}, **fake.shown.get(body["model"], {})})
                 elif self.path == "/api/create":  # like Ollama, picks a renderer itself unless told
                     made = {**fake.shown.get(body["from"], {}), "renderer": body.get("renderer", "guess")}
-                    size = body["parameters"]["num_ctx"]
-                    made["parameters"] = f"num_ctx   {size}\n" + made.get("parameters", "")
+                    wanted = body["parameters"]
+                    size = wanted.get("num_ctx") or made.get("serving_context_length")
+                    made["parameters"] = "\n".join([f"{key}   {value}" for key, value in wanted.items()] + [
+                        line for line in made.get("parameters", "").splitlines() if line.split()[0] not in wanted])
                     if fake.break_create:
                         made["template"] = "other"
                     fake.shown[body["model"]] = {**made, "serving_context_length": size}

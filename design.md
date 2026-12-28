@@ -46,7 +46,7 @@ python -m model_testing [--host URL] [--runs N] [--timeout SEC]
 ```
 
 ## Architecture
-- `model_testing/ollama_client.py` — API wrapper (list models, generate, store a context size in a model).
+- `model_testing/ollama_client.py` — API wrapper (list models, generate, store settings in a model).
 - `model_testing/questions.py` — everything models are asked: timed prompts, long input, smartness
   questions with their checks, and `TEST_VERSION`.
 - `model_testing/runner.py` — warmup + measured runs + sanity + smartness + long input.
@@ -62,6 +62,8 @@ python -m model_testing [--host URL] [--runs N] [--timeout SEC]
   auto-tune, the search for the fastest settings.
 - `model_testing/pi.py` — the Pi coding agent: runs its commands for updates and packages, edits
   servers and models in `models.json` and the default model, searches npm.
+- `model_testing/pi_context.py` — measures what Pi, packages and skills send before the chat, and derives the
+  suggested context size and when Pi should summarize.
 - `model_testing/pi_places.py` — Pi's folders: finds and changes the environment variables that set them, in
   the Windows registry or shell startup files. Also turns off Node.js's certificate check on Windows.
 - `model_testing/pi_offline.py` — saves Pi and packages with all their npm dependencies (from npm's

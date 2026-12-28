@@ -8,7 +8,7 @@ from model_testing.ollama_client import Cancelled, list_models
 from model_testing.report import write_reports
 from model_testing.tuning import (
     autotune, clean, describe, fit_note, Hardware, load_measured, measurement, recommend, recommend_all,
-    hints, save_measured)
+    hints, options_for, save_measured, tested_sizes)
 from tests.fake_ollama import FakeOllama
 
 HW = Hardware("GPU", 4 * 2**30, 32 * 2**30, 10)
@@ -144,6 +144,39 @@ class AutoTune(unittest.TestCase):
     def test_faster_settings_with_too_little_context_do_not_win(self):
         result = self.tune(lambda o: 50 if o["num_ctx"] < 8192 else 10, current={"num_ctx": 2048})
         self.assertGreaterEqual(result["best"]["options"]["num_ctx"], 8192)
+
+    def test_compares_chosen_sizes_and_shares_with_the_cpu_when_the_gpu_is_full(self):
+        def fits(o):
+            return o["num_ctx"] <= 12288
+        def speed(o):
+            if o.get("num_gpu") == 99 and not fits(o):
+                raise ValueError("out of memory")
+            return 40 if fits(o) else 20 if o.get("num_thread") == 8 else 10
+        result = self.tune(speed, lambda o: 10**9 if fits(o) else 5 * 10**8,
+                           current={"num_ctx": 8192, "num_gpu": 99}, up_to=20000)
+        found = tested_sizes(result)
+        self.assertEqual({size: t["speed"] for size, t in found.items()},
+                         {8192: 40, 12288: 40, 16384: 20, 20000: 20})
+        self.assertEqual(result["best"]["options"]["num_ctx"], 12288)
+        self.assertEqual(options_for(16384, None, result, HW), {"num_ctx": 16384, "num_gpu": None, "num_thread": 8})
+        self.assertEqual({t["options"]["num_ctx"] for t in self.tune(speed, up_to=0)["trials"]}, {8192})
+
+    def test_only_what_was_chosen_is_varied(self):
+        tried = self.tune(lambda o: 10, gpu=False, threads=False, up_to=0)["trials"]
+        self.assertEqual([t["options"] for t in tried], [{"num_ctx": 8192}])
+
+    def test_settings_for_another_context(self):
+        mine = {"num_ctx": 8192, "num_gpu": 99}
+        self.assertEqual(options_for(8192, mine, None, HW), {**mine, "num_thread": None})
+        self.assertEqual(options_for(24576, mine, None, HW), {"num_ctx": 24576, "num_gpu": None, "num_thread": 8})
+        self.assertEqual(options_for(24576, None, None, HW), {"num_ctx": 24576})
+
+    def test_settings_stored_in_the_model_do_not_change_the_test(self):
+        with FakeOllama() as fake:
+            fake.shown["tiny:1b"] = {"parameters": "num_gpu   99"}
+            autotune(fake.host, list_models(fake.host)[0], HW, 8192, up_to=0)
+            self.assertEqual({r["options"]["num_gpu"] for r in fake.requests}, {-1, 99, 0} - {0} | (
+                {0} if any(r["options"]["num_gpu"] == 0 for r in fake.requests) else set()))
 
     def test_nothing_works(self):
         def fail(o):

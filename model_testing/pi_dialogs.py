@@ -8,9 +8,8 @@ import tkinter as tk
 from tkinter import filedialog, ttk
 from urllib.parse import urlsplit
 
-from . import pi, pi_places, ui
+from . import pi, pi_context, pi_places, tuning, ui
 
-CONTEXTS = (8192, 16384, 32768, 65536, 131072)
 KEYS = {pi.NO_TOKEN: "No token", pi.TOKEN: "Token", pi.VARIABLE: "Environment variable",
         pi.WRITTEN: "Exact text in models.json"}
 HINTS = {pi.NO_TOKEN: "For servers that don't ask for one.",
@@ -98,7 +97,7 @@ class ServerDialog(Dialog):
         self.id_box.pack(side="left")
         self.id_box.bind("<<ComboboxSelected>>", lambda _e: self._fill(self.offered.get(self.id_var.get())))
         ttk.Label(edit, text="Context", style="Muted.TLabel").pack(side="left", padx=px(6))
-        ttk.Entry(edit, textvariable=self.context_var, width=9).pack(side="left")
+        ttk.Combobox(edit, textvariable=self.context_var, width=9, values=tuning.CONTEXTS).pack(side="left")
         ttk.Checkbutton(edit, text="Images", variable=self.images_var).pack(side="left", padx=px(8))
         ttk.Checkbutton(edit, text="Thinking", variable=self.thinking_var).pack(side="left")
         ttk.Button(edit, text="Remove", style="Danger.TButton", command=self.remove).pack(side="right")
@@ -245,41 +244,112 @@ class ServerDialog(Dialog):
                 self.destroy()
 
 
-class ContextDialog(Dialog):
-    """Ask how much a model may read at once, for Pi and Ollama together.
+EACH = "Suggested for each"
 
-    now, reads: what Pi and Ollama use at the moment, limit: the most the model can. None if not known.
+
+class ContextDialog(Dialog):
+    """Ask how much models may read at once, for Pi and Ollama together.
+
+    models: ModelInfo list. facts(model) -> {"now": in Pi, "tuned": context of its settings, "suggested": size,
+    "speeds": {size: tok/s}}. usage: what Pi sends by itself, None if not known.
     """
 
-    def __init__(self, app, title, now, reads, limit, save):
-        super().__init__(app, title, (640, 360))
-        self.on_save, px = save, self.px
-        suggested = min(pi.CONTEXT, limit or pi.CONTEXT)
-        sizes = sorted({size for size in CONTEXTS if not limit or size <= limit} | {suggested, now or suggested})
-        ttk.Label(self.box, style="Muted.TLabel", wraplength=px(580), justify="left", text=(
-            "How much of a conversation the model can read at once. Pi's own instructions already take a lot, "
-            "so less than about 16,000 is tight. More takes more memory, so the model can get slower.")
-        ).pack(anchor="w", pady=(0, px(10)))
+    def __init__(self, app, title, models, facts, usage, save):
+        super().__init__(app, title, (760, 560))
+        self.on_save, self.models, self.usage, px = save, models, usage, self.px
+        self.facts = {m.name: facts(m) for m in models}
+        self.one = models[0] if len(models) == 1 else None
+        text = ("How much of a conversation the model can read at once. More takes more memory, so the model can get "
+                "slower. ")
+        text += (f"Your Pi sends about {usage.total:,} tokens before you type anything: {usage.total - usage.own - usage.pi:,} "
+                 f"for packages, {usage.own:,} for your skills and files, {usage.pi:,} for Pi itself." if usage
+                 else "What your Pi needs by itself could not be measured.")
+        about = ttk.Label(self.box, style="Muted.TLabel", justify="left", text=text)
+        ui.wrap(about, self.box)
+        about.pack(anchor="w", pady=(0, px(10)))
         row = ttk.Frame(self.box, style="Plain.TFrame")
-        row.pack(anchor="w")
-        self.size = ttk.Combobox(row, values=[f"{size:,}" for size in sizes], width=10, state="readonly")
-        self.size.set(f"{now or suggested:,}")
-        self.size.bind("<<ComboboxSelected>>", lambda _e: self.size.selection_clear())
-        self.size.pack(side="left")
-        ttk.Label(row, text=f"tokens   ·   suggested: {suggested:,}", style="Muted.TLabel").pack(side="left", padx=px(8))
+        row.pack(fill="x", pady=(0, px(8)))
+        ttk.Label(row, text="Context", style="Card.TLabel").pack(side="left", padx=(0, px(8)))
+        limits = [m.context_length for m in models]
+        self.sizes = [size for size in tuning.CONTEXTS if not all(limits) or size <= max(limits)]
+        if self.one:
+            known = self.facts[self.one.name]
+            self.sizes = sorted({*self.sizes, known["suggested"], *filter(None, (known["now"], known["tuned"]))})
+        self.size = tk.StringVar(value=EACH if not self.one else f"{known['suggested']:,}")
+        box = ttk.Combobox(row, textvariable=self.size, width=18,
+                           values=[*([] if self.one else [EACH]), *(f"{size:,}" for size in self.sizes)])
+        box.bind("<<ComboboxSelected>>", lambda _e: box.selection_clear())
+        box.pack(side="left")
+        ttk.Label(row, text="tokens. Choose one, or type a number.", style="Muted.TLabel").pack(side="left", padx=px(8))
         self.both = tk.BooleanVar(value=True)
-        ttk.Checkbutton(self.box, variable=self.both, text="Set it in Ollama too (recommended)").pack(
-            anchor="w", pady=(px(12), px(2)))
-        facts = [f"{who} {size:,}" for who, size in (("Pi sends up to", now), ("Ollama reads", reads)) if size]
-        ttk.Label(self.box, style="Muted.TLabel", wraplength=px(580), justify="left", text=(
-            "Otherwise Ollama may silently drop what doesn't fit. It then applies to every program that uses the "
-            "model, until the model is updated or installed again.")
-            + (f"\nNow: {', '.join(facts)}." if facts else "")).pack(anchor="w")
+        below = ttk.Label(self.box, style="Muted.TLabel", justify="left", text=(
+            "Otherwise Ollama may silently drop what doesn't fit, and Pi runs without your tuned settings. It applies to "
+            "every program that uses the model, until the model is updated or installed again."))
+        ui.wrap(below, self.box)
+        below.pack(side="bottom", anchor="w")
+        ttk.Checkbutton(self.box, variable=self.both, text="Store it in Ollama too, with the best known threads and "
+                        "GPU layers (recommended)").pack(side="bottom", anchor="w", pady=(px(10), px(2)))
+        self.table = ui.Table(self.box, [
+            ("name", "Context" if self.one else "Model", 110 if self.one else 180, "w", False),
+            *([] if self.one else [("size", "Context", 90, "e", False)]),
+            ("room", "Left for the chat", 130, "e", False), ("speed", "Tok/s", 80, "e", False),
+            ("note", "", 190, "w", True)], px, height=6, on_select=self._picked)
+        self.table.pack(fill="both", expand=True)
+        self.size.trace_add("write", lambda *_: self._draw())
+        self._draw()
+
+    def _picked(self):
+        chosen = self.table.selected()
+        if self.one and chosen and int(chosen) != self._number():  # drawing the table selects a row too
+            self.size.set(f"{int(self.table.selected()):,}")
+
+    def _number(self) -> int | None:
+        text = re.sub(r"[\s,._]", "", self.size.get())
+        return int(text) if text.isdigit() else None
+
+    def _size_of(self, model) -> int | None:
+        size = self.facts[model.name]["suggested"] if self.size.get() == EACH else self._number()
+        return min(size, model.context_length or size) if size else None
+
+    def _row(self, row_id, name, size, model, notes):
+        room = size - self.usage.total if self.usage and size else None
+        if room is not None and room <= 0:
+            notes = ["too small for your Pi", *notes]
+        elif room is not None and room < pi_context.ROOM:
+            notes = ["tight", *notes]
+        speed = self.facts[model.name]["speeds"].get(size)
+        return {"id": row_id, "tags": ("error",) if room is not None and room <= 0 else ("best",) if "suggested" in notes else (),
+                "sort": {"room": room, "speed": speed, "size": size, "name": size if self.one else name},
+                "cells": {"name": name, "size": f"{size:,}" if size else "—", "speed": f"{speed:.1f}" if speed else "not tested",
+                          "room": f"{max(room, 0):,}" if room is not None else "—", "note": ", ".join(notes)}}
+
+    def _draw(self):
+        rows = []
+        for model in self.models:
+            known = self.facts[model.name]
+            for size in self.sizes if self.one else [self._size_of(model)]:
+                notes = [text for text, value in (("suggested", known["suggested"]), ("your tuned size", known["tuned"]),
+                                                  ("now in Pi", known["now"])) if size and value == size]
+                if not self.one and known["now"] and known["now"] != size:
+                    notes.append(f"now {known['now']:,}")
+                rows.append(self._row(str(size) if self.one else model.name, f"{size:,}" if self.one else model.name,
+                                      size, model, notes))
+        self.table.set_rows(rows)
+        if self.one:
+            chosen = str(self._number())
+            if self.table.tree.exists(chosen):
+                self.table.select(chosen)
+            else:
+                self.table.tree.selection_set(())
 
     def save(self):
-        size, both = int(self.size.get().replace(",", "")), self.both.get()
+        sizes = {m.name: self._size_of(m) for m in self.models}
+        if any(not size or not 512 <= size <= 1048576 for size in sizes.values()):
+            self.say("Choose a context size, or type a whole number of at least 512.")
+            return
+        both = self.both.get()
         self.destroy()
-        self.on_save(size, both)
+        self.on_save(sizes, both)
 
 
 class FoldersDialog(Dialog):

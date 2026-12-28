@@ -331,7 +331,8 @@ def _parameters(shown: dict) -> list[list[str]]:
 
 def built_in(shown: dict, key: str) -> int | None:
     """A whole-number setting stored in the model itself."""
-    return next((int(p[1]) for p in _parameters(shown) if p[0] == key and p[-1].strip().isdigit()), None)
+    value = next((int(p[1]) for p in _parameters(shown) if p[0] == key and p[-1].strip().isdigit()), None)
+    return None if value == NOT_SET.get(key) else value
 
 
 def context_of(shown: dict) -> int | None:
@@ -342,21 +343,43 @@ def context_of(shown: dict) -> int | None:
     return value or None
 
 
-def set_context(host: str, name: str, tokens: int) -> None:
-    """Store a context size in an installed model, for every program that uses it.
+NOT_SET = {"num_gpu": -1, "num_thread": 0}  # what makes Ollama decide, as if nothing was stored
+
+
+def let_ollama_decide(host: str, name: str, options: dict) -> dict:
+    """The options, plus what it takes to ignore GPU layers and threads stored in the model."""
+    if not options:
+        return options
+    try:
+        shown = show_model(host, name)
+    except (OllamaError, ValueError, TypeError):
+        return options
+    return {**{key: value for key, value in NOT_SET.items() if built_in(shown, key) is not None}, **options}
+
+
+def store_options(host: str, name: str, options: dict) -> None:
+    """Store settings in an installed model, for every program that uses it. None means Ollama decides.
 
     The changed model is made and checked under another name first, so a problem leaves
     the model as it was.
     """
     def rest(shown):
         return ([shown.get(key) for key in ("template", "system", "renderer", "parser", "capabilities", "messages")],
-                [p for p in _parameters(shown) if p[0] != "num_ctx"])
-    before, temporary = show_model(host, name), f"context-change-{time.time_ns()}:tmp"
+                [p for p in _parameters(shown) if p[0] not in options])
+
+    def stored(shown):
+        return {key: context_of(shown) if key == "num_ctx" else built_in(shown, key) for key in options}
+    before = show_model(host, name)
+    if stored(before) == options and built_in(before, "num_ctx") == options.get("num_ctx"):
+        return
+    wanted = {key: NOT_SET.get(key) if value is None else value for key, value in options.items()
+              if value is not None or built_in(before, key) is not None}
+    temporary = f"settings-change-{time.time_ns()}:tmp"
     try:
-        create_model(host, temporary, name, {"num_ctx": tokens})
+        create_model(host, temporary, name, wanted)
         after = show_model(host, temporary)
-        if rest(after) != rest(before) or context_of(after) != tokens:
-            raise OllamaError(f"Ollama could not change only the context size of {name}, so it was left as it was.")
+        if rest(after) != rest(before) or stored(after) != options:
+            raise OllamaError(f"Ollama could not change only these settings of {name}, so it was left as it was.")
         _request_json("POST", f"{host}/api/copy", {"source": temporary, "destination": name}, timeout=60)
     finally:
         with contextlib.suppress(OllamaError):  # not there if making it failed

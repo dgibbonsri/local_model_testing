@@ -223,7 +223,8 @@ TIPS = {
     "Quantization": "How far the weights were compressed. Fewer bits are smaller and faster, but less exact.",
     "Size (GB)": "Size on disk. It needs at least this much memory to run.",
     "Tok/s": "Tokens written per second, about 3/4 of a word each: the middle run of each prompt, averaged.",
-    "Tokens/sec": "Tokens written per second, about 3/4 of a word each, in the newest benchmark.",
+    "Tokens/sec": "Tokens written per second, about 3/4 of a word each. In Pi: at its context size if auto-tune "
+                  "tried that, or else in the newest benchmark.",
     "Last tok/s": "Tokens written per second, about 3/4 of a word each, in the newest benchmark.",
     "Change": "Compared with the model's run before it with the same prompts. ≈ means it could be chance.",
     "Smartness": "Right answers to the 27 questions. \"old\" scores used easier questions and don't compare.",
@@ -236,6 +237,8 @@ TIPS = {
     "Your settings": "ctx = context size, gpu = layers on the GPU, threads = CPU threads. default = Ollama decides.",
     "Server settings": "Settings of the Ollama server during the run. They apply to every model.",
     "Based on": "Measured by auto-tune, or estimated from the model's size and this computer.",
+    "Context used": "Estimated tokens this package adds to every request, before you type anything.",
+    "Left for the chat": "Context minus what Pi, your packages and skills use by themselves (estimate).",
     "Context": "Tokens Pi may send to the model at once.",
 }
 

@@ -1,6 +1,7 @@
 import json
 import os
 import stat
+import sys
 import tempfile
 import threading
 import time
@@ -8,8 +9,8 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
-from model_testing import pi
-from model_testing.ollama_client import ModelInfo, OllamaError, context_of, set_context, show_model
+from model_testing import pi, pi_context
+from model_testing.ollama_client import ModelInfo, OllamaError, built_in, context_of, show_model, store_options
 from tests.fake_ollama import FakeOllama
 
 HOST = "http://localhost:11434"
@@ -43,7 +44,7 @@ class PiCase(unittest.TestCase):
 
 class ModelTests(PiCase):
     def test_first_model_makes_the_file(self):
-        pi.add_models(HOST, [model("a:1b", ("completion", "vision", "tools", "thinking"))])
+        pi.add_models(HOST, [model("a:1b", ("completion", "vision", "tools", "thinking"))], {"a:1b": 32768})
         provider = self.read("models.json")["providers"]["ollama"]
         self.assertEqual(provider, {
             "baseUrl": "http://localhost:11434/v1", "api": "openai-completions", "apiKey": "ollama",
@@ -60,7 +61,7 @@ class ModelTests(PiCase):
                       "models": [mine]}}})
         if os.name != "nt":
             os.chmod(path, 0o600)
-        pi.add_models(HOST, [model("a:1b"), model("old:1b")], 65536)
+        pi.add_models(HOST, [model("a:1b"), model("old:1b")], {"a:1b": 65536, "old:1b": 65536})
         saved = self.read("models.json")
         self.assertEqual((saved["$schema"], saved["providers"]["other"]), ("x", other))
         self.assertEqual(set(saved["providers"]), {"other", "local"})
@@ -77,8 +78,8 @@ class ModelTests(PiCase):
         self.assertFalse(os.path.exists(path + ".lock"))
 
     def test_another_server_gets_its_own_provider(self):
-        pi.add_models(HOST, [model("a:1b")])
-        pi.add_models("http://10.0.0.5:11434", [model("b:1b")])
+        pi.add_models(HOST, [model("a:1b")], {"a:1b": 8192})
+        pi.add_models("http://10.0.0.5:11434", [model("b:1b")], {"b:1b": 8192})
         self.assertEqual(list(pi.ollama_models(HOST)[1]), ["a:1b"])
         name, models = pi.ollama_models("http://10.0.0.5:11434")
         self.assertEqual((name, list(models)), ("ollama-2", ["b:1b"]))
@@ -90,7 +91,7 @@ class ModelTests(PiCase):
         text = '{\n  // my servers\n  "providers": {}\n}'
         path = self.write("models.json", text)
         with self.assertRaisesRegex(pi.PiError, "comments"):
-            pi.add_models(HOST, [model("a:1b")])
+            pi.add_models(HOST, [model("a:1b")], {"a:1b": 8192})
         with open(path, encoding="utf-8") as f:
             self.assertEqual(f.read(), text)
 
@@ -105,6 +106,51 @@ class ModelTests(PiCase):
         pi.set_default("ollama", "a:1b")
         self.assertEqual(pi.default_model(), ("ollama", "a:1b"))
         self.assertEqual(self.read("settings.json")["packages"], ["npm:x"])
+
+    def test_summarizing_fits_the_context(self):
+        self.write("settings.json", {"theme": "dark", "compaction": {"enabled": True}})
+        usage = pi_context.Usage(2500, 2500)
+        small, big = pi_context.budget(16384, usage), pi_context.budget(262144, usage)
+        self.assertEqual(big, (16384, 20000))
+        pi.set_budgets("ollama", {"a:1b": small, "b:1b": big})
+        saved = self.read("settings.json")
+        self.assertEqual(saved, {"theme": "dark", "compaction": {"enabled": True, "modelOverrides": {
+            "ollama/a:1b": {"reserveTokens": small[0], "keepRecentTokens": small[1]}}}})
+        self.assertLess(usage.total + small[0] + small[1], 16384)
+        pi.set_budgets("ollama", {"a:1b": big})  # a bigger context later
+        self.assertEqual(self.read("settings.json")["compaction"]["modelOverrides"]["ollama/a:1b"]["reserveTokens"], 16384)
+        self.write("settings.json", {"compaction": 1})
+        with self.assertRaises(pi.PiError):
+            pi.set_budgets("ollama", {"a:1b": small})
+
+    @unittest.skipIf(os.name == "nt", "the stand-in for Pi is a script")
+    def test_measuring_what_pi_sends(self):
+        """A stand-in for Pi that sends 370 characters more per package and fails on a broken one."""
+        script = self.write("bin/pi", """#!%s
+import json, os, sys, urllib.request
+place = os.environ["PI_CODING_AGENT_DIR"]
+settings = json.load(open(place + "/settings.json"))
+packages = [p["source"] for p in settings.get("packages", [])]
+if any(p.endswith("broken") for p in packages) and len(packages) == 1:
+    sys.exit("broken")
+url = json.load(open(place + "/models.json"))["providers"]["measure"]["baseUrl"]
+text = "x" * (1000 + 370 * len(packages) + 370 * os.path.exists(place + "/AGENTS.md"))
+body = json.dumps({"messages": [{"role": "system", "content": text}]}).encode()
+urllib.request.urlopen(urllib.request.Request(url + "/chat/completions", body)).read()
+""" % sys.executable)
+        os.chmod(script, 0o755)
+        self.write("AGENTS.md", "Be kind.")
+        for name in ("one", "broken"):
+            self.write(f"npm/node_modules/{name}/package.json", {})
+        settings = self.write("settings.json", {"packages": ["npm:one", {"source": "npm:broken", "skills": []}, "npm:gone"]})
+        with open(settings, encoding="utf-8") as f:
+            before = f.read()
+        with mock.patch.object(pi, "find_pi", return_value=script):
+            usage = pi_context.measure()
+        self.assertEqual(usage.packages, {"npm:one": 100, "npm:broken": None})
+        self.assertEqual((usage.own, usage.total - usage.pi), (100, 300))
+        with open(settings, encoding="utf-8") as f:
+            self.assertEqual(f.read(), before)
 
     def test_waits_for_pi_to_finish_saving(self):
         lock = os.path.join(self.dir, "settings.json.lock")
@@ -122,7 +168,7 @@ class ContextTests(unittest.TestCase):
     def test_size_is_stored_and_the_rest_kept(self):
         with FakeOllama() as ollama:
             ollama.shown["tiny:1b"] = {"renderer": "large", "parameters": "top_k   20", "serving_context_length": 8192}
-            set_context(ollama.host, "tiny:1b", 32768)
+            store_options(ollama.host, "tiny:1b", {"num_ctx": 32768})
             shown = show_model(ollama.host, "tiny:1b")
             self.assertEqual((context_of(shown), shown["renderer"]), (32768, "large"))
             self.assertIn("top_k", shown["parameters"])
@@ -133,8 +179,28 @@ class ContextTests(unittest.TestCase):
             before = ollama.shown["tiny:1b"] = {"renderer": "large", "template": "x", "serving_context_length": 8192}
             ollama.break_create = True
             with self.assertRaisesRegex(OllamaError, "left as it was"):
-                set_context(ollama.host, "tiny:1b", 32768)
+                store_options(ollama.host, "tiny:1b", {"num_ctx": 32768})
             self.assertEqual(ollama.shown, {"tiny:1b": before})
+
+    def test_tuned_settings_are_stored_and_taken_back(self):
+        with FakeOllama() as ollama:
+            ollama.shown["tiny:1b"] = {"renderer": "large", "parameters": "top_k   20", "serving_context_length": 8192}
+            store_options(ollama.host, "tiny:1b", {"num_ctx": 8192, "num_gpu": 99, "num_thread": None})
+            shown = show_model(ollama.host, "tiny:1b")
+            self.assertEqual((built_in(shown, "num_gpu"), built_in(shown, "num_thread")), (99, None))
+            store_options(ollama.host, "tiny:1b", {"num_ctx": 16384, "num_gpu": None, "num_thread": 8})
+            shown = show_model(ollama.host, "tiny:1b")
+            self.assertEqual((context_of(shown), built_in(shown, "num_gpu"), built_in(shown, "num_thread")),
+                             (16384, None, 8))
+            self.assertIn("top_k", shown["parameters"])
+
+    def test_suggested_size(self):
+        plain, heavy = pi_context.Usage(2500, 2500), pi_context.Usage(12000, 2500)
+        self.assertEqual(pi_context.suggest(plain, 16384, None), 16384)
+        self.assertEqual(pi_context.suggest(plain, 8192, None), 12288)
+        self.assertEqual(pi_context.suggest(heavy, 16384, None), 24576)
+        self.assertEqual(pi_context.suggest(heavy, 32768, None), 32768)
+        self.assertEqual(pi_context.suggest(heavy, None, 8000), 8000)
 
     def test_older_ollama_only_tells_the_models_own_setting(self):
         self.assertEqual(context_of({"parameters": "top_k   20\nnum_ctx   4096"}), 4096)

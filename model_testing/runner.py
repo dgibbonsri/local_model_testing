@@ -7,7 +7,7 @@ import textwrap
 import time
 
 from .metrics import fmt_seconds
-from .ollama_client import Cancelled, OllamaError, generate, loaded_model, ModelInfo
+from .ollama_client import Cancelled, OllamaError, generate, let_ollama_decide, loaded_model, ModelInfo
 from .questions import (
     build_long_prompt, LONG_CONTEXT, LONG_MAX_TOKENS, MAX_TOKENS, PROMPTS, SMARTNESS_TESTS,
     TEST_VERSION)
@@ -96,6 +96,8 @@ def run_model(host: str, model: ModelInfo, runs: int = 3,
         "memory": None,
         "test_version": TEST_VERSION,
     }
+
+    tuning = let_ollama_decide(host, model.name, tuning)
 
     # Warmup: uncounted single short call to force load
     try:

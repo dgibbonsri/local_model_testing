@@ -8,8 +8,8 @@ from concurrent.futures import ThreadPoolExecutor
 from tkinter import messagebox, ttk
 import tkinter as tk
 
-from . import catalog, pi, pi_offline, pi_places, skills, tuning, ui
-from .ollama_client import OllamaError, context_of, set_context, show_model
+from . import catalog, pi, pi_context, pi_offline, pi_places, skills, tuning, ui
+from .ollama_client import OllamaError, context_of, show_model, store_options
 from .pi_dialogs import ContextDialog, FoldersDialog, ServerDialog
 from .skills_page import SkillLists
 
@@ -45,6 +45,9 @@ class PiPage(SkillLists, ttk.Frame):
         self.servers = {}         # name -> entry in models.json
         self.provider = None
         self.default = ("", "")
+        self.usage = None         # pi_context.Usage, once measured
+        self.usage_problem = ""
+        self.measuring, self.measured_for, self.after_measuring = False, None, []
         self.problem = ""         # why Pi's files can't be used
         px = app.px
 
@@ -95,7 +98,7 @@ class PiPage(SkillLists, ttk.Frame):
         self.context_btn = button("models", "Change context…", self.add_selected)
         self.remove_btn = button("models", "Remove", self.remove_model, "Danger.TButton")
         self.add_all_btn = button("models", "Add all…", self.add_all)
-        self.fix_btn = button("models", "Fix all contexts…", self.fix_context)
+        self.fix_btn = button("models", "Set all contexts…", self.set_contexts)
         self.add_server_btn = button("servers", "Add server…", self.add_server, "Accent.TButton")
         self.change_server_btn = button("servers", "Change…", self.change_server)
         self.remove_server_btn = button("servers", "Remove…", self.remove_server, "Danger.TButton")
@@ -147,7 +150,8 @@ class PiPage(SkillLists, ttk.Frame):
                 px, height=8, on_select=self._draw_buttons),
             "packages": ui.Table(lists, [
                 ("name", "Package", 220, "w", False), ("version", "Version", 90, "w", False),
-                ("status", "Status", 170, "w", False), ("about", "What it does", 380, "w", True)],
+                ("cost", "Context used", 105, "e", False),
+                ("status", "Status", 170, "w", False), ("about", "What it does", 300, "w", True)],
                 px, height=8, on_select=self._draw_buttons),
             "find": ui.Table(lists, [
                 ("name", "Package", 200, "w", False), ("downloads", "Downloads/month", 145, "e", False),
@@ -282,6 +286,7 @@ class PiPage(SkillLists, ttk.Frame):
         self._draw()
         if version and self.app.page == "pi":
             self._look_for_updates()
+            self.measure()
 
     def _read_contexts(self):
         """Ask Ollama how much each model really reads."""
@@ -309,6 +314,18 @@ class PiPage(SkillLists, ttk.Frame):
         """Context size Ollama gives a model unless it says otherwise, or None if not known."""
         value = (self.app.settings_items.get("OLLAMA_CONTEXT_LENGTH") or {}).get("value")
         return int(value) if tuning.is_local(self.app.host) and str(value or "").isdigit() else None
+
+    def _speed_in_pi(self, name, entry) -> float | None:
+        """What auto-tune measured with the context size Pi uses, if it tried that one."""
+        rec, trial = self.app.recommended.get(name), None
+        if entry and rec and rec.speed:
+            trial = tuning.tested_sizes(self.app.measured.get(name)).get(entry.get("contextWindow"))
+        return trial and trial["speed"]
+
+    def _too_small(self, entry) -> bool:
+        """Does Pi alone fill the context of this model in models.json?"""
+        size = (entry or {}).get("contextWindow")
+        return bool(self.usage) and isinstance(size, int) and size <= self.usage.total
 
     def _draw(self):
         app = self.app
@@ -342,11 +359,12 @@ class PiPage(SkillLists, ttk.Frame):
         for m in app.models:
             entry = self.in_pi.get(m.name)
             rows.append(self._model_row(
-                m.name, entry, speeds.get(m.name), catalog.can_do(m.name, m.capabilities),
+                m.name, entry, self._speed_in_pi(m.name, entry) or speeds.get(m.name), catalog.can_do(m.name, m.capabilities),
                 f"⚠ Ollama reads only {self.reads.get(m.name) or given:,}" if m.name in self.short
+                else "⚠ Too small for your packages" if self._too_small(entry)
                 else "" if not m.capabilities or "tools" in m.capabilities
                 else "Can't use tools, so Pi can only chat with it",
-                "error" if m.name in self.short else None))
+                "error" if m.name in self.short or self._too_small(entry) else None))
         for name, entry in self.in_pi.items():
             if name not in installed and app.models:
                 rows.append(self._model_row(name, entry, None, catalog.can_do(name), "Not installed in Ollama", "error"))
@@ -356,15 +374,20 @@ class PiPage(SkillLists, ttk.Frame):
         if self.short:
             count = len(self.short)
             text += (f"\n⚠ Pi may send {'a model' if count == 1 else f'{count} models'} more context than Ollama "
-                     "reads. Ollama silently drops the rest, so Pi forgets things. Press Fix all contexts.")
+                     "reads. Ollama silently drops the rest, so Pi forgets things. Press Set all contexts.")
+        elif self.usage and any(name in installed and self._too_small(entry) for name, entry in self.in_pi.items()):
+            text += (f"\n⚠ Pi sends about {self.usage.total:,} tokens before you type anything, mostly for packages. That "
+                     "is too much for some models. Press Set all contexts, or remove packages you don't use.")
         self.captions["models"] = text
         self._draw_servers()
 
         rows = []
         for p in self.packages:
             latest = self.latest.get(p.npm_name, "")
-            rows.append({"id": p.source, "sort": {}, "tags": () if p.installed else ("error",), "cells": {
+            cost = self.usage.packages.get(p.source) if self.usage else None
+            rows.append({"id": p.source, "sort": {"cost": cost}, "tags": () if p.installed else ("error",), "cells": {
                 "name": p.name, "version": p.version or "—", "about": p.about or "—",
+                "cost": "…" if self.measuring else "—" if cost is None else f"~{cost:,}" if cost else "0",
                 "status": "Files are missing" if not p.installed
                 else f"{latest} is available" if pi.is_newer(latest, p.version)
                 else "Up to date" if latest else "Installed"}})
@@ -372,6 +395,13 @@ class PiPage(SkillLists, ttk.Frame):
         self.captions["packages"] = self.problem or (
             f"{len(rows)} package{'' if len(rows) == 1 else 's'}, installed for all your projects." if rows
             else "No packages yet. Look for some under Find new.")
+        if self.usage:
+            u = self.usage
+            self.captions["packages"] += (
+                f" Pi sends about {u.total:,} tokens before you type anything: {u.total - u.pi - u.own:,} for "
+                f"packages, {u.own:,} for your skills and files, {u.pi:,} for Pi itself.")
+        elif self.usage_problem:
+            self.captions["packages"] += f" {self.usage_problem}"
 
         mine = {p.npm_name for p in self.packages}
         self.tables["find"].set_rows({
@@ -445,7 +475,7 @@ class PiPage(SkillLists, ttk.Frame):
         offer(self.default_btn, added and self.default != (self.provider, name) and not self.problem)
         offer(self.remove_btn, added and not self.problem)
         offer(self.add_all_btn, new > 1 and not self.problem, idle)
-        offer(self.fix_btn, self.short, idle)
+        offer(self.fix_btn, len(installed & set(self.in_pi)) > 1 and not self.problem, idle)
         server = self.tables["servers"].selected() in self.servers
         offer(self.add_server_btn, True)
         offer(self.change_server_btn, server, idle)
@@ -522,6 +552,44 @@ class PiPage(SkillLists, ttk.Frame):
         self._draw()
         self.app.notify(message, "ok")
 
+    def measure(self, then=None):
+        """Find out how much context Pi and its packages use, once per set of packages; then call then()."""
+        if then:
+            self.after_measuring.append(then)
+        key = (self.version, tuple((p.source, p.version) for p in self.packages), tuple(s.id for s in self.skills))
+        if self.measuring:
+            return
+        if key == self.measured_for or not self.version or self.app.running or self.working:
+            self._measured()
+            return
+        self.measuring, self.measured_for = True, key
+
+        def work():
+            try:
+                usage, problem = pi_context.measure(), ""
+            except Exception as e:
+                usage, problem = None, str(e)
+            self.app.call(lambda: self._measured(usage, problem))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _measured(self, usage=None, problem=None):
+        if problem is not None:
+            self.measuring, self.usage, self.usage_problem = False, usage, problem
+            self._draw()
+        waiting, self.after_measuring = self.after_measuring, []
+        for then in waiting:
+            then()
+
+    def _facts(self, model) -> dict:
+        """What is known about context sizes of a model, for the window that asks for one."""
+        rec, own = self.app.recommended.get(model.name), self.app.tuning.get(model.name) or {}
+        found = self.app.measured.get(model.name) if rec and rec.speed else None
+        now = self.in_pi.get(model.name, {}).get("contextWindow")
+        tuned = own.get("num_ctx") or (rec.options.get("num_ctx") if found else None)
+        return {"now": now if isinstance(now, int) else None, "tuned": tuned,
+                "suggested": pi_context.suggest(self.usage, tuned, model.context_length),
+                "speeds": {size: t["speed"] for size, t in tuning.tested_sizes(found).items()}}
+
     def add(self, names):
         """Add installed models to Pi, or change their context size, after asking for the size."""
         models = [m for m in self.app.models if m.name in names]
@@ -529,61 +597,46 @@ class PiPage(SkillLists, ttk.Frame):
             return
         label = models[0].name if len(models) == 1 else f"{len(models)} models"
         known = all(m.name in self.in_pi for m in models)
-        now = self.in_pi.get(models[0].name, {}).get("contextWindow") if len(models) == 1 else None
-        limits = [m.context_length for m in models]
-        ContextDialog(self.app, f"Context size of {label}" if known else f"Add {label} to Pi",
-                      now if isinstance(now, int) else None,
-                      self.reads.get(models[0].name) or self._server_context() if len(models) == 1 else None,
-                      max(limits) if all(limits) else None,
-                      lambda size, both: self._add(models, label, known, size, both))
+        if self.measured_for is None or self.measuring:
+            self.app.notify("Measuring how much context your Pi uses…")
+        self.measure(lambda: ContextDialog(
+            self.app, f"Context size of {label}" if known else f"Add {label} to Pi", models, self._facts, self.usage,
+            lambda sizes, both: self._add(models, label, known, sizes, both)))
 
-    def _add(self, models, label, known, size, both):
-        host = self.app.host
+    def _add(self, models, label, known, sizes, both):
+        app, host, usage = self.app, self.app.host, self.usage
+        wanted = {}
+        for m in models if both else ():
+            rec = app.recommended.get(m.name)
+            wanted[m.name] = tuning.options_for(
+                sizes[m.name], app.tuning.get(m.name), app.measured.get(m.name) if rec and rec.speed else None,
+                app.hardware) if tuning.is_local(host) else {"num_ctx": sizes[m.name]}
 
         def job(progress):
-            changed = {}
-            for m in models if both else ():
+            for name, options in wanted.items():
                 if self.stop_event.is_set():
                     raise pi.PiStopped()
-                wanted = min(size, m.context_length or size)
-                if self.reads.get(m.name) != wanted:
-                    progress(f"Setting the context size of {m.name} in Ollama…")
-                    try:
-                        set_context(host, m.name, wanted)
-                    except OllamaError as e:
-                        raise pi.PiError(f"Pi was not changed, because Ollama could not set the size. {e} "
-                                         "To change only Pi, untick the box for Ollama.") from e
-                    changed[m.name] = wanted
-            pi.add_models(host, models, size)
-            return changed
+                progress(f"Storing the settings of {name} in Ollama…")
+                try:
+                    store_options(host, name, options)
+                except OllamaError as e:
+                    raise pi.PiError(f"Pi was not changed, because Ollama could not store the settings. {e} "
+                                     "To change only Pi, untick the box for Ollama.") from e
+            pi.add_models(host, models, sizes)
+            pi.set_budgets(pi.ollama_models(host)[0], {
+                name: pi_context.budget(size, usage) for name, size in sizes.items()})
 
-        def done(changed):
-            self.reads.update(changed)
-            real = min(size, max((m.context_length or size) for m in models))
-            return (f"Pi now uses {real:,} tokens of context for {label}." if known
-                    else f"Added {label} to Pi. In Pi, type /model to choose.")
+        def done(_result):
+            self.reads.update({name: options["num_ctx"] for name, options in wanted.items()})
+            if not known:
+                return f"Added {label} to Pi. In Pi, type /model to choose."
+            return (f"Pi now uses {sizes[models[0].name]:,} tokens of context for {label}." if len(models) == 1
+                    else f"Changed the context of {label}.")
         self._work(f"Changing {label}…" if known else f"Adding {label} to Pi…", job, done)
 
-    def fix_context(self):
-        """Give the models in Ollama the context size that Pi expects."""
-        wanted, host = dict(self.short), self.app.host
-        if not wanted or not messagebox.askyesno("Fix context", (
-                "Store Pi's context size in these Ollama models?\n\n"
-                + "\n".join(f"{name}: {size:,} tokens" for name, size in wanted.items())
-                + "\n\nOther programs and new benchmarks will use it too. It takes more memory, so models can "
-                  "get slower. Updating or reinstalling a model in Ollama undoes it.\n\n"
-                  "To use less memory instead, press No and pick a smaller size with Change context."),
-                parent=self.app):
-            return
-
-        def job(progress):
-            for name, size in wanted.items():
-                if self.stop_event.is_set():
-                    raise pi.PiStopped()
-                progress(f"Changing {name}…")
-                set_context(host, name, size)
-        self._work("Changing the context size…", job, lambda _result: (
-            f"Ollama now reads as much as Pi sends for {len(wanted)} model{'' if len(wanted) == 1 else 's'}."))
+    def set_contexts(self):
+        """Choose the context of every installed model that Pi has."""
+        self.add(list(self.in_pi))
 
     def add_selected(self):
         """Also changes the context size of a model that Pi has."""

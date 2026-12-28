@@ -23,7 +23,6 @@ from dataclasses import dataclass
 NPM = "https://registry.npmjs.org"
 PI_PACKAGE = "@earendil-works/pi-coding-agent"
 WEBSITE = "https://pi.dev"
-CONTEXT = 32768         # Pi's own instructions and tools don't leave much room in less
 LOCAL = ("localhost", "127.0.0.1", "::1", "0.0.0.0")
 NPM_NAME = re.compile(r"(@[a-z0-9~-][\w.~-]*/)?[a-z0-9~-][\w.~-]*", re.I)
 SOURCE = re.compile(r"npm:(@[a-z0-9~-][\w.~-]*/)?[a-z0-9~][\w.~-]*(@[\w.^~+-]+)?"
@@ -321,8 +320,8 @@ def entry_for(model, context: int) -> dict:
     return entry
 
 
-def add_models(host: str, models: list, context: int = CONTEXT) -> None:
-    """Add models to Pi. For those it already has, only the context size changes."""
+def add_models(host: str, models: list, sizes: dict[str, int]) -> None:
+    """Add models to Pi with these context sizes. For those it already has, only the size changes."""
     with _locked("models.json"):
         config = _read("models.json")
         providers = _providers(config)
@@ -338,7 +337,7 @@ def add_models(host: str, models: list, context: int = CONTEXT) -> None:
         entries = _models(providers[name])
         known = {m.get("id"): m for m in entries if _is_chat(m)}
         for model in models:
-            entry = entry_for(model, context)
+            entry = entry_for(model, sizes[model.name])
             if model.name in known:
                 known[model.name]["contextWindow"] = entry["contextWindow"]
             else:
@@ -494,6 +493,29 @@ def set_default(provider: str, model: str) -> None:
         _write("settings.json", settings)
 
 
+def set_budgets(provider: str, budgets: dict[str, tuple[int, int]]) -> None:
+    """Tell Pi when to summarize a chat, per model: (free tokens below which it does, tokens to keep).
+
+    Models that do well with the user's or Pi's own numbers are left alone, unless they have some already.
+    """
+    with _locked("settings.json"):
+        settings = _read("settings.json")
+        rules = settings.get("compaction", {})
+        models = rules.get("modelOverrides", {}) if isinstance(rules, dict) else None
+        if not isinstance(models, dict):
+            raise PiError("The compaction part of settings.json is not in the expected form.")
+        before = json.dumps(models)
+        for name, (reserve, keep) in budgets.items():
+            key, now = f"{provider}/{name}", (rules.get("reserveTokens", 16384), rules.get("keepRecentTokens", 20000))
+            known = models.get(key)
+            if isinstance(known, dict) or any(not isinstance(n, int) or n > most for n, most in zip(now, (reserve, keep))):
+                models[key] = {**(known if isinstance(known, dict) else {}),
+                               "reserveTokens": reserve, "keepRecentTokens": keep}
+        if json.dumps(models) != before:
+            settings["compaction"] = {**rules, "modelOverrides": models}
+            _write("settings.json", settings)
+
+
 # ---- packages ----
 
 def _npm_name(source: str) -> str | None:
@@ -527,14 +549,24 @@ def _package_folder(source: str) -> str:
     return os.path.normpath(os.path.join(agent_dir(), os.path.expanduser(source)))
 
 
-def packages() -> list[Package]:
-    listed = _read("settings.json").get("packages") or []
-    found = []
+def read_settings() -> dict:
+    return _read("settings.json")
+
+
+def package_entries(settings: dict) -> list[tuple[str, dict]]:
+    """(source, entry with the package's folder as its source) of each package in settings.json."""
+    listed, found = settings.get("packages") or [], []
     for item in listed if isinstance(listed, list) else []:
         source = item.get("source") if isinstance(item, dict) else item  # a dict also has filters
-        if not isinstance(source, str) or not source:
-            continue
-        folder = _package_folder(source)
+        if isinstance(source, str) and source:
+            found.append((source, {**(item if isinstance(item, dict) else {}), "source": _package_folder(source)}))
+    return found
+
+
+def packages() -> list[Package]:
+    found = []
+    for source, entry in package_entries(read_settings()):
+        folder = entry["source"]
         try:
             with open(os.path.join(folder, "package.json"), encoding="utf-8") as f:
                 info = dict(json.load(f))

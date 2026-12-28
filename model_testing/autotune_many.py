@@ -7,6 +7,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 from . import tuning, ui
+from .autotune_dialog import TuneOptions
 from .metrics import fmt_duration, fmt_size_gb
 from .ollama_client import Cancelled
 
@@ -25,29 +26,31 @@ class AutoTuneManyDialog(tk.Toplevel):
         px = app.px
         self.title("Auto-tune several models")
         self.configure(background=ui.BG)
-        self.geometry(f"{px(960)}x{px(540)}")
-        self.minsize(px(880), px(420))
+        self.geometry(f"{px(960)}x{px(600)}")
+        self.minsize(px(880), px(470))
         self.transient(app)
         self.protocol("WM_DELETE_WINDOW", self.close)
 
         box = ui.card(self, "Find the fastest settings for several models", px)
         box.outer.pack(fill="both", expand=True, padx=px(12), pady=px(12))
         about = ttk.Label(box, style="Muted.TLabel", justify="left", text=(
-            "Tests the ticked models one after another, up to about 10 combinations each. Fast models take "
-            "a few minutes, big ones 10 or more. Avoid other heavy work meanwhile. Each result is kept as "
+            "Tests the ticked models one after another, up to about 10 combinations each, more if you compare "
+            "more sizes. Fast models take a few minutes, big ones 10 or more. Avoid other heavy work meanwhile. Each result is kept as "
             "soon as its model is done and becomes the recommendation; your own settings change only if "
             "you choose so at the end."))
         ui.wrap(about, box)
         about.pack(anchor="w")
+        self.options = TuneOptions(box, app, 8192)
+        self.options.pack(fill="x", pady=px(8))
+        self.options.context.trace_add("write", lambda *_: self._draw())
+        self.same = tk.BooleanVar(value=False)
+        self.same.trace_add("write", lambda *_: self._draw())
+        same = ttk.Checkbutton(self.options.row, text="also for models with their own setting", variable=self.same)
+        same.pack(side="left")
+        self.options.inputs.append(same)
         row = ttk.Frame(box, style="Plain.TFrame")
-        row.pack(fill="x", pady=px(8))
-        ttk.Label(row, text="Context you need (tokens)", style="Card.TLabel").pack(side="left")
-        self.context = tk.StringVar(value="8192")
-        self.context.trace_add("write", lambda *_: self._draw())
-        self.context_entry = ttk.Entry(row, textvariable=self.context, width=9)
-        self.context_entry.pack(side="left", padx=px(8))
-        ttk.Label(row, style="Muted.TLabel", font=app.fonts["small"],
-                  text="Unless your settings have one.").pack(side="left")
+        row.pack(fill="x", pady=(0, px(6)))
+        ttk.Label(row, text="Models to tune", style="Head.TLabel").pack(side="left")
         self.pick_buttons = [ttk.Button(row, text=text, command=lambda p=pick: self.pick(p())) for text, pick in (
             ("None", set), ("All", lambda: {m.name for m in self.models}), ("Not tuned yet", self._untuned))]
 
@@ -88,7 +91,8 @@ class AutoTuneManyDialog(tk.Toplevel):
             self._draw()
 
     def _context_of(self, model) -> str:
-        return str((self.app.tuning.get(model.name) or {}).get("num_ctx") or self.context.get().strip())
+        own = (self.app.tuning.get(model.name) or {}).get("num_ctx")
+        return str(own if own and not self.same.get() else self.options.context.get().strip())
 
     def _status_of(self, name) -> tuple:
         if name in self.status:
@@ -148,11 +152,11 @@ class AutoTuneManyDialog(tk.Toplevel):
             self._say(problem, ui.WARN)
             return
         try:
+            shared, options = self.options.read()
             for m in self.models:
                 if m.name in self.chosen:
-                    context = tuning.clean({"num_ctx": self._context_of(m)}).get("num_ctx")
-                    if not context:
-                        raise ValueError("Enter the context you need, for example 8192.")
+                    own = (app.tuning.get(m.name) or {}).get("num_ctx")
+                    context = own if own and not self.same.get() else shared
                     jobs.append((m, context, dict(app.tuning.get(m.name) or {})))
         except ValueError as e:
             self._say(str(e), ui.ERR)
@@ -163,14 +167,14 @@ class AutoTuneManyDialog(tk.Toplevel):
         self.stop_event.clear()
         self.skip_event.clear()
         app.set_running(True)
-        self.context_entry.configure(state="disabled")
+        self.options.enable(False)
         self.stop_btn.configure(state="normal")
         self.skip_btn.configure(state="normal")
         self.status = {m.name: ("Waiting", "") for m, _context, _current in jobs}
         self._draw()
-        threading.Thread(target=self._work, args=(jobs, self.host, app.hardware), daemon=True).start()
+        threading.Thread(target=self._work, args=(jobs, self.host, app.hardware, options), daemon=True).start()
 
-    def _work(self, jobs, host, hw):
+    def _work(self, jobs, host, hw, options):
         """Runs in a worker thread, so everything on screen goes through app.call."""
         call, started, done = self.app.call, time.monotonic(), 0
         for number, (model, context, current) in enumerate(jobs, start=1):
@@ -184,7 +188,8 @@ class AutoTuneManyDialog(tk.Toplevel):
                 call(lambda: self._say(text))
             try:
                 result = tuning.autotune(
-                    host, model, hw, context, current, on_start=on_start,
+                    host, model, hw, context, current, on_start=on_start, **{
+                        **options, "up_to": options["up_to"] and max(options["up_to"], context)},
                     should_stop=lambda: self.stop_event.is_set() or self.skip_event.is_set())
             except Cancelled:
                 if not self.stop_event.is_set():
@@ -222,7 +227,7 @@ class AutoTuneManyDialog(tk.Toplevel):
         if not self.winfo_exists():
             self.app.notify(text, "info")
             return
-        self.context_entry.configure(state="normal")
+        self.options.enable(True)
         self._draw()
         self._say(text, ui.OK if done == total else ui.WARN)
 

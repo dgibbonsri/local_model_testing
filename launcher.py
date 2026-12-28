@@ -846,14 +846,15 @@ class LauncherApp(tk.Tk):
         self.edit_reason = ttk.Label(edit, text="", style="Muted.TLabel", justify="left")
         ui.wrap(self.edit_reason, edit)
         self.edit_reason.grid(row=1, column=0, columnspan=3, sticky="w", pady=(px(2), px(8)))
-        self.tuning_vars, self.tuning_hints, self.tuning_buttons = {}, {}, []
+        self.tuning_vars, self.tuning_fields, self.tuning_hints, self.tuning_buttons = {}, {}, {}, []
         self.edited = None  # model whose settings the fields hold
         self.typed_from = {}  # what they held before anything was typed
         for row, (key, label, _lo, _hi, effect) in enumerate(tuning.OPTIONS, start=2):
             var = self.tuning_vars[key] = tk.StringVar()
             var.trace_add("write", lambda *_: self._draw_tuning_buttons())
             ttk.Label(edit, text=label, style="Card.TLabel").grid(row=row, column=0, sticky="w")
-            field = ttk.Entry(edit, textvariable=var, width=10)
+            field = self.tuning_fields[key] = ttk.Combobox(edit, textvariable=var, width=10)
+            field.bind("<<ComboboxSelected>>", lambda e: e.widget.selection_clear())
             field.grid(row=row, column=1, padx=px(12), pady=px(4))
             field.bind("<Return>", lambda _e: self.apply_tuning())
             about = ttk.Frame(edit, style="Plain.TFrame")
@@ -1041,8 +1042,10 @@ class LauncherApp(tk.Tk):
         host, key = self.host, (self.host, self.refresh_id, model.name)
         texts = tuning.hints(self.shown.get(key), self.hardware if tuning.is_local(host) else None,
                              model.size_bytes, model.context_length)
+        common = tuning.choices(self.hardware if tuning.is_local(host) else None, model.context_length)
         for option, label in self.tuning_hints.items():
             label.configure(text=texts[option])
+            self.tuning_fields[option].configure(values=["", *common[option]])
         if key in self.shown:
             return
         self.shown[key] = None  # being asked
@@ -1110,6 +1113,7 @@ class LauncherApp(tk.Tk):
         if problem:
             self.notify(problem, "warn")
             return
+        self.pi_page.measure()
         AutoTuneDialog(self, model)
 
     def open_autotune_many(self):
@@ -1117,6 +1121,7 @@ class LauncherApp(tk.Tk):
         if problem:
             self.notify(problem, "warn")
         else:
+            self.pi_page.measure()
             AutoTuneManyDialog(self)
 
     def reset_tuning(self):

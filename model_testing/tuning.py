@@ -25,6 +25,8 @@ OPTIONS = [
     ("num_thread", "CPU threads", 1, 512,
      "For the part of the model not on the GPU. More is not always faster: slow cores hold others back."),
 ]
+# Common context sizes, for lists to choose from.
+CONTEXTS = (4096, 8192, 12288, 16384, 24576, 32768, 49152, 65536, 98304, 131072, 262144)
 _LIMITS = {key: (label, lo, hi) for key, label, lo, hi, _ in OPTIONS}
 
 HOW_TO = """\
@@ -219,7 +221,7 @@ def recommend(name: str, size_bytes: int, context_length: int | None,
               hw: Hardware, oom: dict[str, set]) -> tuple[dict, str]:
     """Rule-of-thumb starting point: (options, reason)."""
     gb, vram, ram = size_bytes / 1e9, hw.vram_bytes, hw.ram_bytes
-    threads = max(1, hw.fast_cores - 2) if hw.fast_cores > 3 else max(1, hw.fast_cores)
+    threads = _split_threads(hw) or 1
     limit = context_length or 1048576
     failed = oom.get(name, set())
 
@@ -275,7 +277,10 @@ def hints(shown: dict | None, hw: Hardware | None, size_bytes: int = 0,
 
     def blank(key: str, otherwise: str) -> str:
         value = built_in(shown, key)
-        return f"Blank = {value}, stored in this model." if value is not None else otherwise
+        if value is None:
+            return otherwise
+        return f"Blank = {value}, stored in this model" + (
+            "." if key == "num_ctx" else "; or Ollama decides if another field is filled in.")
 
     serving = context_of(shown)
     context = blank("num_ctx", f"Blank = {serving:,}, Ollama's default here." if serving
@@ -301,6 +306,45 @@ def hints(shown: dict | None, hw: Hardware | None, size_bytes: int = 0,
         total = f", {hw.threads} threads in all" if hw.threads else ""
         threads += f" This computer has {hw.fast_cores} main cores{total}; try {span}."
     return {"num_ctx": context, "num_gpu": gpu, "num_thread": threads}
+
+
+def choices(hw: Hardware | None, context_length: int | None = None) -> dict[str, list[int]]:
+    """Common values to offer per option. Others can be typed."""
+    cores = hw.fast_cores if hw else 0
+    return {"num_ctx": [size for size in CONTEXTS if size <= (context_length or CONTEXTS[-1])],
+            "num_gpu": [0, 99],
+            "num_thread": sorted({max(1, cores - n) for n in (0, 2, 4)}) if cores else []}
+
+
+def tested_sizes(measured: dict | None) -> dict[int, dict]:
+    """Context size -> the fastest trial with it, from a saved auto-tune."""
+    found: dict[int, dict] = {}
+    for t in (measured or {}).get("trials") or []:
+        size = t["options"].get("num_ctx")
+        if size and t["speed"] and t["speed"] > found.get(size, {"speed": 0})["speed"]:
+            found[size] = t
+    return found
+
+
+def options_for(context: int, own: dict | None, measured: dict | None, hw: Hardware) -> dict:
+    """The best known settings for a model at this context size. None means Ollama decides.
+
+    The user's own settings count for their own context size, then what auto-tune found with this size.
+    """
+    trial = tested_sizes(measured).get(context)
+    base = own if own and own.get("num_ctx") == context else trial["options"] if trial else None
+    if base is None:
+        base = own or (measured or {}).get("options")
+        if not base:
+            return {"num_ctx": context}
+        if context > base.get("num_ctx", 0):  # those GPU layers may not fit next to more context
+            base = {"num_thread": base.get("num_thread") or _split_threads(hw)}
+    return {"num_ctx": context, **{key: base.get(key) for key in ("num_gpu", "num_thread")}}
+
+
+def _split_threads(hw: Hardware) -> int | None:
+    """A good number of threads for a model that is only partly on the GPU."""
+    return (max(1, hw.fast_cores - 2) if hw.fast_cores > 3 else hw.fast_cores) or None
 
 
 def fmt_day(when: str) -> str:
@@ -425,8 +469,12 @@ def _key(options: dict) -> tuple:
 
 
 def autotune(host: str, model: ModelInfo, hw: Hardware, context: int, current: dict | None = None,
-             timeout: float = 180.0, on_start=None, on_trial=None, should_stop=None) -> dict:
+             timeout: float = 180.0, on_start=None, on_trial=None, should_stop=None,
+             up_to: int | None = None, gpu: bool = True, threads: bool = True) -> dict:
     """Try GPU, thread and context settings one group at a time, keeping the best so far.
+
+    `up_to` also tries every common context size up to that one (0: no other); None tries twice the context.
+    `gpu` and `threads` choose what is varied.
 
     Returns {"trials": [...], "best": trial or None}. Nothing is saved. Raises Cancelled
     if stopped. `on_start(options, why)` and `on_trial(trial)` report progress.
@@ -467,7 +515,7 @@ def autotune(host: str, model: ModelInfo, hw: Hardware, context: int, current: d
     # 1. Where the model runs.
     base = {"num_ctx": context}
     placed = [attempt(base, "Ollama decides")]
-    if hw.vram_bytes:
+    if hw.vram_bytes and gpu:
         if model.size_bytes < hw.vram_bytes:
             placed.append(attempt({**base, "num_gpu": 99}, "All on the GPU"))
         share = placed[0]["gpu_percent"]
@@ -487,14 +535,26 @@ def autotune(host: str, model: ModelInfo, hw: Hardware, context: int, current: d
         return {"trials": list(trials.values()), "best": None}
 
     # 2. CPU threads, which only matter if part of the model is on the CPU.
-    if (winner["gpu_percent"] or 0) < 99.5 and hw.fast_cores:
-        for threads in dict.fromkeys(max(1, hw.fast_cores - n) for n in (0, 2, 4)):
-            attempt({**winner["options"], "num_thread": threads}, f"{threads} CPU threads")
+    if threads and (winner["gpu_percent"] or 0) < 99.5 and hw.fast_cores:
+        for count in dict.fromkeys(max(1, hw.fast_cores - n) for n in (0, 2, 4)):
+            attempt({**winner["options"], "num_thread": count}, f"{count} CPU threads")
         winner = fastest()
 
-    # 3. Twice the context, in case that costs nothing.
-    if size(winner) < context * 2 <= limit:
-        attempt({**winner["options"], "num_ctx": context * 2}, "Twice the context")
+    # 3. More context, in case that costs nothing.
+    sizes = ([context * 2] if up_to is None
+             else [*(c for c in CONTEXTS if context < c < up_to), *([up_to] if up_to > context else [])])
+    base = winner
+    for more in sizes:
+        if not size(winner) < more <= limit:
+            continue
+        tried = [attempt({**base["options"], "num_ctx": more},
+                         "Twice the context" if up_to is None else f"{more:,} context")]
+        whole = (base["gpu_percent"] or 0) >= 99.5
+        if threads and whole and hw.fast_cores and (tried[0]["error"] or (tried[0]["gpu_percent"] or 0) < 99.5):
+            tried.append(attempt({"num_ctx": more, "num_thread": _split_threads(hw)}, f"{more:,}, shared with CPU"))
+        base = max((t for t in tried if t["speed"]), key=lambda t: t["speed"], default=None)
+        if not base:
+            break
 
     # Among those about as fast as the fastest, prefer more context, then the current settings.
     top = fastest()["speed"]
