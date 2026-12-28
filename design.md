@@ -69,7 +69,7 @@ python -m model_testing [--host URL] [--runs N] [--timeout SEC]
   `pi install` do the installing, so the result equals an online install.
 - `model_testing/skills.py` — Pi's skills: finds installed ones, searches skills.sh, downloads from
   GitHub, copies to and from the offline folder.
-- `launcher.py`, `ui.py`, `models_page.py`, `pi_page.py`, `pi_dialogs.py`, `skills_page.py`, `autotune_dialog.py` — desktop app.
+- `launcher.py`, `ui.py`, `models_page.py`, `pi_page.py`, `pi_dialogs.py`, `skills_page.py`, `autotune_dialog.py`, `autotune_many.py` — desktop app.
 - `tests/` — unit tests with a fake Ollama server.
 - `model_testing/metrics.py` — aggregation, noise threshold and best model per job.
 - `model_testing/report.py` — saves, loads and deletes `results.json`.

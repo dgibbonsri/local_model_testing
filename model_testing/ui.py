@@ -13,7 +13,7 @@ SELECT = "#24443f"
 
 def _tick_image(root, size: int, fill: str, border: str, tick: str | None) -> tk.PhotoImage:
     """A checkbox drawn pixel by pixel (the built-in one shows an X, which reads as 'off')."""
-    line = max(1, size // 14)
+    line = max(1, size // 10)
     # The tick is two strokes, given as fractions of the box.
     strokes = [((0.24, 0.52), (0.43, 0.71)), ((0.43, 0.71), (0.78, 0.30))]
     thick = size * 0.075
@@ -93,8 +93,8 @@ def apply_theme(root: tk.Tk, scale: float) -> None:
                      font=root.fonts["bold"] if on else base)
         st.map(name, background=[("active", CARD2)], bordercolor=[("focus", ACCENT)])
 
-    box = px(16)
-    root.tick_images = [_tick_image(root, box, CARD2, MUTED, None),  # kept so Tk can use them
+    box = px(20)
+    root.tick_images = [_tick_image(root, box, CARD2, "#c3ccd7", None),  # kept so Tk can use them
                         _tick_image(root, box, ACCENT, ACCENT, ON_ACCENT)]
     st.element_create("Tick.indicator", "image", root.tick_images[0],
                       ("selected", root.tick_images[1]), width=box + px(6), sticky="w")
@@ -119,6 +119,11 @@ def apply_theme(root: tk.Tk, scale: float) -> None:
     st.configure("Treeview", background=CARD, fieldbackground=CARD, foreground=TEXT,
                  bordercolor=CARD, lightcolor=CARD, darkcolor=CARD, borderwidth=0,
                  rowheight=base.metrics("linespace") + px(10))
+    # Rows with a checkbox: only the picture, without the arrow that opens sub-rows.
+    st.layout("Ticks.Treeview.Item", [("Treeitem.padding", {"sticky": "nswe", "children": [
+        ("Treeitem.image", {"side": "left", "sticky": ""})]})])
+    st.configure("Ticks.Treeview", indent=0, rowheight=base.metrics("linespace") + px(14))
+    st.configure("Ticks.Treeview.Item", padding=(px(8), 0, 0, 0))
     st.map("Treeview", background=[("selected", SELECT)], foreground=[("selected", TEXT)])
     st.configure("Treeview.Heading", background=CARD, foreground=MUTED, relief="flat",
                  font=root.fonts["small"], padding=(px(4), px(6)), bordercolor=CARD,
@@ -271,9 +276,11 @@ class Table(ttk.Frame):
     columns: (key, heading, width, anchor, stretch). Rows: {"id", "cells": {key: text},
     "sort": {key: raw value}, "tags"}. Missing sort values always go last.
     drop: columns to leave out, in this order, while the table is too narrow for all.
+    on_tick: gives every row a checkbox showing row["on"], and is called with the id of a row
+    when it is clicked, or chosen with Space.
     """
 
-    def __init__(self, parent, columns, px, height=6, on_select=None, drop=()):
+    def __init__(self, parent, columns, px, height=6, on_select=None, drop=(), on_tick=None):
         super().__init__(parent, style="Plain.TFrame")
         self.columns, self.rows, self.on_select = columns, [], on_select
         self.sort_key, self.sort_desc = None, False
@@ -282,6 +289,12 @@ class Table(ttk.Frame):
         self.indent = {}
         self.tree = ttk.Treeview(self, columns=[c[0] for c in columns], show="headings",
                                  height=height, selectmode="browse")
+        self.on_tick, self.tick_width = on_tick, px(38) if on_tick else 0
+        if on_tick:
+            self.tree.configure(show="tree headings", style="Ticks.Treeview")
+            self.tree.column("#0", width=self.tick_width, minwidth=self.tick_width, stretch=False)
+            self.tree.bind("<ButtonRelease-1>", self._click)
+            self.tree.bind("<space>", lambda _e: self.selected() and on_tick(self.selected()))
         for key, heading, width, anchor, stretch in columns:
             self.tree.heading(key, text=self.indent.get(key, "") + heading, anchor=anchor,
                               command=lambda k=key: self.sort_by(k))
@@ -308,11 +321,15 @@ class Table(ttk.Frame):
         self.tip = Tip(self.tree)
         self.tree.bind("<Motion>", self._explain)
 
+    def _click(self, event):
+        if self.tree.identify_region(event.x, event.y) in ("tree", "cell"):
+            self.on_tick(self.tree.identify_row(event.y))
+
     def _explain(self, event):
         text = ""
         if self.tree.identify_region(event.x, event.y) == "heading":
             key = self.tree.column(self.tree.identify_column(event.x), "id")
-            text = TIPS.get(next(c[1] for c in self.columns if c[0] == key), "")
+            text = TIPS.get(next((c[1] for c in self.columns if c[0] == key), ""), "")
         self.tip.show(text)
 
     def _fit(self):
@@ -321,7 +338,7 @@ class Table(ttk.Frame):
         Depends only on the width of the whole table. Reacting to the scrollbars, which come and go
         with the columns, could go on forever.
         """
-        keys, room = list(self.keys), self.winfo_width() - self.bar_width
+        keys, room = list(self.keys), self.winfo_width() - self.bar_width - self.tick_width
         if room <= 1:
             return
         for key in self.drop if self.fitted else ():
@@ -400,6 +417,9 @@ class Table(ttk.Frame):
         self.sort_key = key
         self._draw()
 
+    def _tick(self, row):
+        return self.nametowidget(".").tick_images[bool(row["on"])] if self.on_tick else ""
+
     def _values(self, row):
         return [self.indent.get(c[0], "") + str(row["cells"].get(c[0], "")) for c in self.columns]
 
@@ -421,7 +441,7 @@ class Table(ttk.Frame):
         self.tree.delete(*self.tree.get_children())
         for row in rows:
             self.tree.insert("", "end", iid=row["id"], values=self._values(row),
-                             tags=row.get("tags") or ())
+                             tags=row.get("tags") or (), image=self._tick(row))
         ids = [r["id"] for r in rows]
         if ids:
             choice = keep if keep in ids else ids[0]

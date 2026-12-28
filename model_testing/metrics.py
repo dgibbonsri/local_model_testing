@@ -207,3 +207,11 @@ def best_picks(newest_first: list[dict]) -> list[dict]:
                        f"{long_input[n]['total_ms'] / 1000:.1f} s",
              "Run with Long input on"),
     ]
+
+
+def fmt_duration(seconds: float) -> str:
+    seconds = int(seconds)
+    if seconds < 60:
+        return f"{seconds} s"
+    minutes = round(seconds / 60)
+    return f"{minutes} min" if minutes < 60 else f"{minutes // 60} h {minutes % 60} min"

@@ -19,9 +19,10 @@ sys.path.insert(0, ROOT)
 
 from model_testing import catalog, programs, tuning, ui
 from model_testing.autotune_dialog import AutoTuneDialog
+from model_testing.autotune_many import AutoTuneManyDialog
 from model_testing.metrics import (
-    best_picks, change_percent, current_smartness, expected_seconds, fmt_gpu, fmt_long_input,
-    fmt_seconds, fmt_size_gb, fmt_spread, gpu_percent, noise_percent, prompt_ids, repeat_noise)
+    best_picks, change_percent, current_smartness, expected_seconds, fmt_duration, fmt_gpu,
+    fmt_long_input, fmt_seconds, fmt_size_gb, fmt_spread, gpu_percent, noise_percent, prompt_ids, repeat_noise)
 from model_testing.models_page import ModelsPage
 from model_testing.pi_page import PiPage
 from model_testing.ollama_client import Cancelled, list_models, OllamaError, show_model
@@ -44,14 +45,6 @@ def fmt_change(percent) -> str:
     if percent is None:
         return "—"
     return "0%" if abs(percent) < 0.5 else f"{percent:+.0f}%"
-
-
-def fmt_duration(seconds: float) -> str:
-    seconds = int(seconds)
-    if seconds < 60:
-        return f"{seconds} s"
-    minutes = round(seconds / 60)
-    return f"{minutes} min" if minutes < 60 else f"{minutes // 60} h {minutes % 60} min"
 
 
 def open_path(path: str) -> None:
@@ -283,16 +276,13 @@ class LauncherApp(tk.Tk):
         self.pick_buttons = [ttk.Button(top, text=text, command=lambda w=which: self.include(w))
                              for text, which in (("None", "none"), ("All", "all"), ("Only untested", "untested"))]
         self.model_table = ui.Table(models, [
-            ("on", "", 36, "center", False), ("name", "Model", 165, "w", True),
+            ("name", "Model", 165, "w", True),
             ("good", "Good for", 115, "w", False), ("can", "Can do", 190, "w", False),
             ("fits", "Runs on", 85, "w", False), ("settings", "Settings", 150, "w", True),
             ("last", "Last tok/s", 75, "e", False), ("status", "Status", 150, "w", True),
             ("size", "Size (GB)", 75, "e", False), ("params", "Params", 65, "e", False)], px,
-            drop=("params", "size", "fits", "can"))
+            drop=("params", "size", "fits", "can"), on_tick=self.toggle_model)
         self.model_table.pack(fill="both", expand=True)
-        tree = self.model_table.tree
-        tree.bind("<ButtonRelease-1>", self._click_model)
-        tree.bind("<space>", lambda _e: self.toggle_model(self.model_table.selected()))
 
     def toggle_log(self):
         if self.log_card.outer.winfo_manager():
@@ -329,11 +319,6 @@ class LauncherApp(tk.Tk):
         skipped = saved.get("skipped")
         self.included = {str(name): False for name in skipped} if isinstance(skipped, list) else {}
 
-    def _click_model(self, event):
-        tree = self.model_table.tree
-        if tree.identify_region(event.x, event.y) == "cell":
-            self.toggle_model(tree.identify_row(event.y))
-
     def toggle_model(self, name):
         if name and not self.running:
             self.included[name] = not self.included.get(name, True)
@@ -366,8 +351,8 @@ class LauncherApp(tk.Tk):
                 fits = "CPU"
             status = self.live.get(m.name, "")
             rows.append({
-                "id": m.name, "tags": () if on else ("muted",),
-                "cells": {"on": "☑" if on else "☐", "name": m.name,
+                "id": m.name, "on": on, "tags": () if on else ("muted",),
+                "cells": {"name": m.name,
                           "size": fmt_size_gb(m.size_bytes), "params": m.parameter_size or "—",
                           "fits": fits, "settings": tuning.describe(options),
                           "last": fmt_speed(speeds.get(m.name)), "status": status,
@@ -889,6 +874,7 @@ class LauncherApp(tk.Tk):
         top.pack(fill="x", pady=(0, px(6)))
         ttk.Label(top, text="Settings per model", style="Head.TLabel").pack(side="left")
         self.recommend_all_btn = ttk.Button(top, text="Use recommended for all", command=self.use_recommended_all)
+        self.tune_many_btn = ttk.Button(top, text="Auto-tune several…", command=self.open_autotune_many)
         self.tuning_table = ui.Table(table, [
             ("name", "Model", 165, "w", True),
             ("good", "Good for", 115, "w", False), ("can", "Can do", 190, "w", False),
@@ -1005,7 +991,10 @@ class LauncherApp(tk.Tk):
         self.tuning_table.set_rows(rows)
         differs = any(rec.options and rec.options != (self.tuning.get(name) or {})
                       for name, rec in self.recommended.items())
-        ui.show_buttons([self.recommend_all_btn], {self.recommend_all_btn} if differs else (), side="right")
+        ui.show_buttons([self.tune_many_btn, self.recommend_all_btn], {
+            button for button, useful in ((self.tune_many_btn, local and self.models),
+                                          (self.recommend_all_btn, differs)) if useful},
+            side="right", padx=(self.px(6), 0))
         self.models_page.refresh()
         self.pi_page.refresh()
         self._draw_picks()
@@ -1122,6 +1111,13 @@ class LauncherApp(tk.Tk):
             self.notify(problem, "warn")
             return
         AutoTuneDialog(self, model)
+
+    def open_autotune_many(self):
+        problem = self.busy_reason()
+        if problem:
+            self.notify(problem, "warn")
+        else:
+            AutoTuneManyDialog(self)
 
     def reset_tuning(self):
         name = self.tuning_table.selected()

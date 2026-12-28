@@ -80,6 +80,10 @@ measured settings later run out of GPU memory. Everything auto-tune tried is kep
 `autotune.json` (not committed) and shown when you open Auto-tune for that model again; any
 row that worked can be saved as your settings.
 
+**Auto-tune several…** does this for all the models you tick, one after another; those without a usable
+result start ticked. Each result is kept as soon as its model is done, so you can skip a model or stop at any time.
+At the end, one button saves the best settings for all of them.
+
 ## Offline computers
 To use a model on a computer without internet:
 
