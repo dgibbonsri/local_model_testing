@@ -160,6 +160,84 @@ def explain(result: dict) -> str:
     return " ".join(parts)
 
 
+# ---- several sizes of one model ----
+
+def options_at(size: int, own: dict | None, measured: dict | None, hw: tuning.Hardware) -> dict:
+    """The settings to test a context size with: the best known ones, leaving the rest to Ollama."""
+    found = tuning.options_for(size, own, measured, hw)
+    return {key: value for key, value in found.items() if value is not None}
+
+
+def sizes_between(first: int | None, last: int | None, limit: int | None = None) -> list[int]:
+    """Both ends of a range and the common sizes between them, up to what the model supports."""
+    if not first or not last:
+        raise ValueError("Choose or type the smallest and largest context size to test.")
+    limit = limit or max(first, last)
+    first, last = sorted(min(size, limit) for size in (first, last))
+    if first < SMALLEST:
+        raise ValueError(f"This test needs a context of at least {SMALLEST:,}.")
+    return sorted({first, last, *(size for size in tuning.CONTEXTS if first < size < last)})
+
+
+def works(result: dict) -> bool:
+    """Did the model get the whole context and remember all of it? It may still be slow or short of memory."""
+    return bool(not result["error"] and result["context"] >= (result["options"].get("num_ctx") or 0)
+                and result["filled"] >= 0.8 * result["context"] and len(result["found"]) == len(PLACES))
+
+
+def run_sizes(host: str, model: ModelInfo, jobs: list[dict], on_result, on_status=None, should_stop=None,
+              skip_after_failure: bool = True) -> None:
+    """Test a model with each of these settings, smallest context first, and hand over each result at once.
+
+    More context than one that crashed, or that Ollama would not give, only takes time.
+    """
+    for options in sorted(jobs, key=lambda o: o["num_ctx"]):
+        size = options["num_ctx"]
+        if should_stop and should_stop():
+            return
+        try:
+            result = run(host, model, options, should_stop=should_stop,
+                         on_status=lambda text, size=size: on_status and on_status(size, text))
+        except Cancelled:
+            return
+        on_result(result)
+        if skip_after_failure and (result["error"] or result["context"] < size):
+            return
+
+
+def by_size(saved: dict, model: ModelInfo) -> dict[int, dict]:
+    """The newest result of each context size, whatever the other settings were."""
+    return {r["options"]["num_ctx"]: r for r in sorted(saved.get(model.name, ()), key=lambda r: r["when"])
+            if r["options"].get("num_ctx") and abs(r["size_bytes"] - model.size_bytes) <= 1e6}
+
+
+def largest(results: dict[int, dict]) -> tuple[int | None, int | None]:
+    """(largest size that passed, largest that works even if with a warning)."""
+    return (max((size for size, r in results.items() if verdict(r)[1] == "best"), default=None),
+            max((size for size, r in results.items() if works(r)), default=None))
+
+
+def conclude(results: dict[int, dict]) -> str:
+    """What all results of a model together say about its largest context."""
+    if not results:
+        return "No sizes tested yet."
+    passed, usable = largest(results)
+    if not usable:
+        return "None of the tested sizes worked. Try smaller ones."
+    parts = [f"Largest that passed: {passed:,}." if passed else "No size passed without a warning."]
+    if usable != passed:
+        parts.append(f"{verdict(results[usable])[0]}.")
+    above = min((size for size in results if size > usable), default=None)
+    if above:
+        parts.append(f"{verdict(results[above])[0]}.")
+    else:
+        parts.append("Nothing larger was tested.")
+    below = [f"{size:,}" for size in sorted(results) if size < usable and not works(results[size])]
+    if below:
+        parts.append(f"It had trouble at {' and '.join(below)}, so test again to be sure.")
+    return " ".join(parts)
+
+
 # ---- saved results ----
 
 def find(saved: dict, model: ModelInfo, options: dict) -> dict | None:

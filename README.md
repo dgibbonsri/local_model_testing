@@ -100,6 +100,10 @@ this. Test your own settings, those stored in Ollama (which Pi uses), or any siz
 missed facts, was slow to read, or left hardly any memory free. "Passed" means it worked at that moment: with more programs
 open there is less memory. Results are kept in `fullcontext.json` (not committed) and shown on the Tuning page.
 
+**Find max context…** does the same test for one model with a range of context sizes, smallest first, and says which is the
+largest that passed. It skips larger sizes once one fails. Both tests are on the **Benchmarks** page and share
+their saved results, so sizes tested earlier are listed again.
+
 How much context? The smallest that fits your work, with some room to spare. More takes memory, can push part of the
 model off the GPU, and does not make answers better by itself.
 

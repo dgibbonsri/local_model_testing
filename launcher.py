@@ -21,6 +21,7 @@ from model_testing import catalog, full_context, programs, tuning, ui
 from model_testing.autotune_dialog import AutoTuneDialog
 from model_testing.autotune_many import AutoTuneManyDialog
 from model_testing.full_context_dialog import FullContextDialog
+from model_testing.max_context_dialog import MaxContextDialog
 from model_testing.metrics import (
     best_picks, change_percent, current_smartness, expected_seconds, fmt_duration, fmt_gpu,
     fmt_long_input, fmt_seconds, fmt_size_gb, fmt_spread, gpu_percent, noise_percent, prompt_ids, repeat_noise)
@@ -264,6 +265,15 @@ class LauncherApp(tk.Tk):
         number(self.more_options, "seconds at most per reply", self.timeout_var, 10, 3600, 10)
         ticks(self.more_options, ("Stop at the first error", self.stop_on_error_var),
               ("Detailed log", self.verbose_var))
+        third = self.context_row = line("Context")
+        third.pack(side="bottom", fill="x", pady=(px(8), 0))
+        self.context_buttons = [ttk.Button(third, text=text, command=command) for text, command in (
+            ("Find max context…", lambda: self.open_max_context(self.model_table.selected())),
+            ("Test full context…", lambda: self.open_full_context(self.model_table.selected())))]
+        for button in self.context_buttons:
+            button.pack(side="left", padx=(0, px(6)))
+        ttk.Label(third, text="Does it still work when the context is full? One model at several sizes, or several models.",
+                  style="Muted.TLabel", font=self.fonts["small"]).pack(side="left", padx=(px(6), 0))
         for var in (*self.prompt_var.values(), self.runs_var):
             var.trace_add("write", lambda *_: self._update_run_summary())
         for var in (self.use_tuning_var, self.smartness_var, self.long_var):
@@ -879,7 +889,7 @@ class LauncherApp(tk.Tk):
         ttk.Label(top, text="Settings per model", style="Head.TLabel").pack(side="left")
         self.recommend_all_btn = ttk.Button(top, text="Use recommended for all", command=self.use_recommended_all)
         self.tune_many_btn = ttk.Button(top, text="Auto-tune several…", command=self.open_autotune_many)
-        self.full_btn = ttk.Button(top, text="Test full context…", command=self.open_full_context)
+        self.full_btn = ttk.Button(top, text="Test full context…", command=lambda: self.open_full_context(self.tuning_table.selected()))
         self.tuning_table = ui.Table(table, [
             ("name", "Model", 165, "w", True),
             ("good", "Good for", 115, "w", False), ("can", "Can do", 190, "w", False),
@@ -1146,12 +1156,22 @@ class LauncherApp(tk.Tk):
             self.pi_page.measure()
             AutoTuneManyDialog(self)
 
-    def open_full_context(self):
+    def open_full_context(self, name=None):
+        self._open_context_test(FullContextDialog, name)
+
+    def open_max_context(self, name=None):
+        self._open_context_test(MaxContextDialog, name)
+
+    def _open_context_test(self, dialog, name):
         problem = self.busy_reason()
+        if not self.models:
+            problem = "There are no models to test. Install one on the Models page."
+        elif not tuning.is_local(self.host):
+            problem = "This test needs Ollama on this computer."
         if problem:
             self.notify(problem, "warn")
         else:
-            FullContextDialog(self, self.tuning_table.selected())
+            dialog(self, name)
 
     def reset_tuning(self):
         name = self.tuning_table.selected()

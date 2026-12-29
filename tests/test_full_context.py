@@ -97,6 +97,53 @@ class FullContext(unittest.TestCase):
         model.size_bytes *= 2
         self.assertIsNone(full.find(loaded, model, MINE))
 
+    def test_sizes_of_a_range(self):
+        self.assertEqual(full.sizes_between(8192, 24576), [8192, 12288, 16384, 24576])
+        self.assertEqual(full.sizes_between(20000, 10000), [10000, 12288, 16384, 20000])
+        self.assertEqual(full.sizes_between(8192, 131072, 10000), [8192, 10000])
+        self.assertEqual(full.sizes_between(8192, 8192), [8192])
+        for ends in ((None, 8192), (1024, 8192)):
+            with self.assertRaises(ValueError):
+                full.sizes_between(*ends)
+
+    def run_sizes(self, speed, **more):
+        results = []
+        with FakeOllama(speed) as fake:
+            fake.tokens = lambda p: len(p) // 4
+            full.run_sizes(fake.host, list_models(fake.host)[0], [{"num_ctx": n} for n in (32768, 8192, 16384)],
+                           results.append, **more)
+        return {r["options"]["num_ctx"]: r for r in results}
+
+    def test_range_stops_at_the_first_failure(self):
+        def speed(options):
+            if options["num_ctx"] >= 16384:
+                raise ValueError("CUDA error: out of memory")
+            return 10.0
+        results = self.run_sizes(speed)
+        self.assertEqual(list(results), [8192, 16384])
+        self.assertEqual(full.largest(results), (8192, 8192))
+        self.assertEqual(full.conclude(results), "Largest that passed: 8,192. Out of memory at 16,384.")
+        self.assertEqual(list(self.run_sizes(speed, skip_after_failure=False)), [8192, 16384, 32768])
+        self.assertEqual(self.run_sizes(speed, should_stop=lambda: True), {})
+
+    def test_conclusions(self):
+        good = self.run_sizes(lambda _o: 10.0)
+        self.assertEqual(full.conclude(good), "Largest that passed: 32,768. Nothing larger was tested.")
+        slow = {**good, 32768: {**good[32768], "read_seconds": 200}}
+        self.assertEqual(full.largest(slow), (16384, 32768))
+        self.assertIn("Works at 32,768, but slow to read.", full.conclude(slow))
+        forgot = {**good, 8192: {**good[8192], "found": []}}
+        self.assertIn("trouble at 8,192", full.conclude(forgot))
+        self.assertIn("None of the tested sizes", full.conclude({8192: forgot[8192]}))
+        self.assertIn("No sizes tested", full.conclude({}))
+
+    def test_newest_result_of_each_size(self):
+        result = self.run_it()
+        model = mock.Mock(size_bytes=result["size_bytes"])
+        model.name = "tiny:1b"
+        old = {**result, "options": {"num_ctx": 8192}, "when": "20200101T000000Z"}
+        self.assertEqual(full.by_size({"tiny:1b": [result, old]}, model), {8192: result})
+
     def test_stops_while_ollama_is_silent(self):
         def slow(_options):
             time.sleep(4)

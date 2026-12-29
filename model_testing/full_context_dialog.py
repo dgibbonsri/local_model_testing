@@ -94,8 +94,7 @@ class FullContextDialog(tk.Toplevel):
         if not size:
             raise ValueError("Choose what to test with, or type a context size.")
         size = min(size, model.context_length or size)
-        found = tuning.options_for(size, own, self.app.measured.get(model.name), self.app.hardware)
-        return {key: value for key, value in found.items() if value is not None}
+        return full_context.options_at(size, own, self.app.measured.get(model.name), self.app.hardware)
 
     def _result(self, model) -> dict | None:
         try:

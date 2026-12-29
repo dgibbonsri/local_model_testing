@@ -62,7 +62,8 @@ python -m model_testing [--host URL] [--runs N] [--timeout SEC]
   auto-tune, the search for the fastest settings: `plan` lists the tests and `autotune` does them.
 - `model_testing/autotune_plan.py` — the table of planned tests, their changes and progress, used by both auto-tune windows
   (`autotune_dialog.py` for one model, `autotune_many.py` for several).
-- `model_testing/full_context.py` — fills a model's context and judges the result; `full_context_dialog.py` is its window.
+- `model_testing/full_context.py` — fills a model's context and judges the result; `full_context_dialog.py` is its window
+  for several models, `max_context_dialog.py` for several sizes of one model.
 - `model_testing/pi.py` — the Pi coding agent: runs its commands for updates and packages, edits
   servers and models in `models.json` and the default model, searches npm.
 - `model_testing/pi_context.py` — measures what Pi, packages and skills send before the chat, and derives the
@@ -74,7 +75,7 @@ python -m model_testing [--host URL] [--runs N] [--timeout SEC]
   `pi install` do the installing, so the result equals an online install.
 - `model_testing/skills.py` — Pi's skills: finds installed ones, searches skills.sh, downloads from
   GitHub, copies to and from the offline folder.
-- `launcher.py`, `ui.py`, `models_page.py`, `pi_page.py`, `pi_dialogs.py`, `skills_page.py`, `autotune_dialog.py`, `autotune_many.py`, `autotune_plan.py`, `full_context_dialog.py` — desktop app.
+- `launcher.py`, `ui.py`, `models_page.py`, `pi_page.py`, `pi_dialogs.py`, `skills_page.py`, `autotune_dialog.py`, `autotune_many.py`, `autotune_plan.py`, `full_context_dialog.py`, `max_context_dialog.py` — desktop app.
 - `tests/` — unit tests with a fake Ollama server.
 - `model_testing/metrics.py` — aggregation, noise threshold and best model per job.
 - `model_testing/report.py` — saves, loads and deletes `results.json`.
