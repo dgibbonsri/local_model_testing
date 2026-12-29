@@ -41,6 +41,20 @@ class Apply(PiCase):
         self.assertEqual(self.used(), {"num_ctx": 24576, "num_thread": 8})
         self.assertIn("top_k", show_model(self.host, "tiny:1b")["parameters"])
 
+    def test_draft_tokens_stay_unless_they_are_changed(self):
+        self.ollama.shown["tiny:1b"]["parameters"] += "\ndraft_num_predict   3"
+        self.apply({"num_ctx": 8192})
+        self.assertEqual(self.used(), {"num_ctx": 8192, "draft_num_predict": 3})
+        older = {**self.last(), "after": {**self.last()["after"], "draft_num_predict": None},
+                 "before": {**self.last()["before"], "draft_num_predict": None}}  # as saved by older versions
+        self.assertEqual(applied.last([older], self.host, "tiny:1b", self.used()), older)
+        applied.undo(older)
+        self.assertEqual(self.used(), {"num_ctx": 24576, "num_thread": 8, "draft_num_predict": 3})
+        change, = self.apply({"num_ctx": 8192, "draft_num_predict": 0})
+        self.assertEqual(self.used()["draft_num_predict"], 0)
+        applied.undo(change)
+        self.assertEqual(self.used()["draft_num_predict"], 3)
+
     def test_undo_goes_back_step_by_step(self):
         self.apply({"num_ctx": 8192})
         self.apply({"num_ctx": 4096})
@@ -56,6 +70,8 @@ class Apply(PiCase):
         self.assertEqual(self.used(), {"num_ctx": 24576, "num_thread": 4})
         self.apply({"num_ctx": 999999})
         self.assertEqual(self.used(), {"num_ctx": 32768})
+        self.apply({"num_ctx": 8192, "draft_num_predict": 4})  # this model can't guess ahead
+        self.assertEqual(self.used(), {"num_ctx": 8192})
 
     def test_nothing_to_change(self):
         self.assertEqual(self.apply({"num_ctx": 24576, "num_thread": 8}), [])

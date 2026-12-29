@@ -9,7 +9,7 @@ from . import catalog, tuning
 from .ollama_client import full_name, too_old
 from .uses import USES
 
-FITS = {"pi": ("Coding", "Agents"), "chat": ("General", "Chat"), "long": ("Documents", "General")}  # words in Pick.good_for
+FITS = {"pi": ("Coding", "Agents"), "chat": ("General", "Chat"), "best": ("Reasoning", "General", "general"), "long": ("Documents", "General")}  # words in Pick.good_for
 SPARE = 2e9  # bytes to leave free on the disk
 
 
@@ -139,6 +139,7 @@ def next_step(name: str, use: str) -> str:
 
 def use_text(use: str) -> str:
     return {"chat": "Questions, writing and ideas. The shortest wait for an answer.",
+            "best": "Hard questions, where a right answer matters more than a quick one. The model should think first.",
             "pi": "An agent that reads and changes files in your projects. Needs a model that can use tools.",
             "long": "Reading and summarising reports or books. Needs a lot of context, and reads slowly on the CPU."}[use]
 

@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -10,6 +11,7 @@ from model_testing.metrics import aggregate_model, fmt_params
 from model_testing.ollama_client import (
     Cancelled, delete_model, download_size, full_name, list_models, MODEL_NAME, OllamaError, pull_model)
 from model_testing.runner import count_steps, run_model
+from model_testing import server_settings
 from model_testing.server_settings import setting_commands, SYSTEMS
 from tests.fake_ollama import FakeOllama
 
@@ -182,6 +184,34 @@ class Commands(unittest.TestCase):
         for value in ("", "1; rm x", "$(x)", "a b", '"', "1\n2"):
             with self.assertRaises(ValueError):
                 setting_commands("OLLAMA_KEEP_ALIVE", value, "linux")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "needs a Linux shell")
+    def test_service_settings_are_applied_and_undone(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log, drop = os.path.join(folder, "log"), os.path.join(folder, "ollama.service.d")
+            with open(os.path.join(folder, "systemctl"), "w") as f:
+                f.write(f'#!/bin/sh\necho "$@" >> {log}\n')
+            os.chmod(f.name, 0o755)
+
+            def environment(_system):  # what systemd would make of the files
+                names = [name for name, *_ in server_settings.SETTINGS]
+                return {n: v for n in names if (v := server_settings.own_value(n, "systemd-user")) is not None}
+            with (mock.patch.dict(os.environ, PATH=f"{folder}:{os.environ['PATH']}"),
+                  mock.patch.object(server_settings, "_folder", lambda _system: drop),
+                  mock.patch.object(server_settings, "_ollama_environment", environment)):
+                change = {"OLLAMA_KEEP_ALIVE": "30m", "OLLAMA_NUM_PARALLEL": "1"}
+                before = server_settings.apply_settings(change, "systemd-user")
+                self.assertEqual(before, dict.fromkeys(change))
+                self.assertEqual(environment(""), change)
+                self.assertEqual(server_settings.apply_settings({"OLLAMA_KEEP_ALIVE": "1h"}, "systemd-user"),
+                                 {"OLLAMA_KEEP_ALIVE": "30m"})
+                server_settings.apply_settings(before, "systemd-user")
+                self.assertEqual((environment(""), os.listdir(drop)), ({}, []))
+                for bad in ({"OLLAMA_KEEP_ALIVE": '1"\nExecStart=x'}, {"PATH": "x"}):
+                    with self.assertRaises(ValueError):
+                        server_settings.apply_settings(bad, "systemd-user")
+            with open(log) as f:
+                self.assertEqual(f.read().splitlines()[:2], ["--user daemon-reload", "--user restart ollama"])
 
 
 if __name__ == "__main__":

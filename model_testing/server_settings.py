@@ -1,11 +1,14 @@
-"""Ollama's own settings on this computer, and commands that change them."""
+"""Ollama's own settings on this computer: reading, changing and undoing them, or commands to do that by hand."""
 from __future__ import annotations
 
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
+
+from .ollama_client import OllamaError
 
 # name, what it does, the suggested value, why (from Ollama's documentation), a value to start with
 SETTINGS = [
@@ -46,6 +49,8 @@ SETTINGS = [
      "Default is fine, unless other computers should use this Ollama.",
      None),
 ]
+
+MEMORY = {"OLLAMA_FLASH_ATTENTION", "OLLAMA_KV_CACHE_TYPE"}  # change how much memory a model takes
 
 # How this computer runs Ollama.
 SYSTEMS = ("systemd", "systemd-user", "linux", "windows", "macos")
@@ -123,10 +128,16 @@ def command_note(system: str | None = None) -> str:
     }.get(system or this_system(), "Then quit and reopen Ollama.")
 
 
+def check_value(value: str) -> str:
+    """The value, if it is safe in a command and a configuration file. Raises ValueError."""
+    if not re.fullmatch(r"-?\w[\w.:-]*", value, re.ASCII):
+        raise ValueError("Use only letters, digits and . : - _ in the value.")
+    return value
+
+
 def setting_commands(name: str, value: str, system: str) -> tuple[str, str]:
     """Ready-to-paste commands that (set, undo) one server setting."""
-    if not re.fullmatch(r"-?\w[\w.:-]*", value):  # it ends up in a terminal
-        raise ValueError("Use only letters, digits and . : - _ in the value.")
+    check_value(value)
     if system == "systemd":
         # One small file per setting: never touches the user's own override.conf,
         # and "zz-" sorts last so this value wins.
@@ -149,6 +160,120 @@ def setting_commands(name: str, value: str, system: str) -> tuple[str, str]:
     if system == "macos":
         return f"launchctl setenv {name} {value}", f"launchctl unsetenv {name}"
     return f"export {name}={value}", f"unset {name}"
+
+
+# ---- changing them from this app ----
+
+# Arguments: the folder for the files, "system" or "user", then a name and value for each setting; an empty value
+# removes the file. One small file per setting, as in setting_commands.
+SERVICE_SCRIPT = r"""
+set -eu
+umask 022
+folder=$1
+scope=$2
+shift 2
+mkdir -p "$folder"
+while [ $# -gt 0 ]; do
+    file=$folder/zz-$(printf %s "$1" | tr A-Z a-z).conf
+    if [ -n "$2" ]; then
+        printf '[Service]\nEnvironment="%s=%s"\n' "$1" "$2" > "$file"
+    else
+        rm -f "$file"
+    fi
+    shift 2
+done
+systemctl "--$scope" daemon-reload
+systemctl "--$scope" restart ollama
+"""
+
+
+def _folder(system: str) -> str:
+    return ("/etc/systemd/system/ollama.service.d" if system == "systemd" else
+            os.path.expanduser("~/.config/systemd/user/ollama.service.d"))
+
+
+def cannot_apply(system: str) -> str:
+    """Why this app can't change the settings itself, or ""."""
+    if system == "linux":
+        return "Ollama does not run as a service here, so its settings belong in the terminal that starts it."
+    if system == "systemd" and os.geteuid() != 0 and not shutil.which("pkexec"):
+        return "Changing these needs admin rights, and there is no pkexec here to ask for your password."
+    return ""
+
+
+def restarts(system: str) -> bool:
+    """Does applying a setting also restart Ollama?"""
+    return system in SERVICES
+
+
+def own_value(name: str, system: str) -> str | None:
+    """The value stored where this app stores it, which is not always the only place. None if there is none."""
+    if system not in SERVICES:
+        return _ollama_environment(system).get(name)
+    try:
+        with open(os.path.join(_folder(system), f"zz-{name.lower()}.conf"), encoding="utf-8") as f:
+            found = re.search(rf'^Environment="{name}=(.*)"$', f.read(), re.MULTILINE)
+    except (OSError, ValueError):
+        return None
+    return found[1] if found else None
+
+
+def apply_settings(changes: dict[str, str | None], system: str) -> dict[str, str | None]:
+    """Change server settings, None to remove this app's value. Returns what was stored before, to undo it.
+
+    Restarts Ollama where it is a service. Raises OllamaError, or ValueError for a value that can't be used.
+    """
+    known = {name for name, *_ in SETTINGS}
+    for name, value in changes.items():
+        if name not in known:
+            raise ValueError(f"{name} is not a setting this app changes.")
+        if value is not None:
+            check_value(value)
+    problem = cannot_apply(system)
+    if problem:
+        raise OllamaError(problem)
+    before = {name: own_value(name, system) for name in changes}
+    try:
+        if system in SERVICES:
+            _change_service(changes, system)
+        else:
+            _change_variables(changes, before, system)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise OllamaError(f"The settings could not be changed. {e}") from e
+    after = _ollama_environment(system)
+    wrong = [name for name, value in changes.items() if value is not None and after.get(name) != value]
+    if wrong:
+        raise OllamaError(f"{', '.join(wrong)} was stored, but another setting on this computer is used instead.")
+    return before
+
+
+def _change_service(changes, system):
+    ask = ["pkexec"] if system == "systemd" and os.geteuid() != 0 else []
+    pairs = [text for name, value in changes.items() for text in (name, value or "")]
+    done = subprocess.run([*ask, "/bin/sh", "-c", SERVICE_SCRIPT, "sh", _folder(system), SERVICES[system], *pairs],
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    if ask and done.returncode in (126, 127):
+        raise OllamaError("No admin rights were given, so nothing was changed.")
+    if done.returncode:
+        raise OllamaError(f"The settings may be changed only partly. {done.stdout.strip()[-300:]}")
+
+
+def _change_variables(changes, before, system):
+    for name, value in changes.items():
+        if system == "macos":
+            command = ["launchctl", "setenv", name, value] if value is not None else ["launchctl", "unsetenv", name]
+        elif value is not None:
+            command = ["setx", name, value]
+        elif before[name] is None:
+            continue
+        else:
+            command = ["reg", "delete", r"HKCU\Environment", "/v", name, "/f"]
+        subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=30)
+
+
+def suggested(items: list[dict]) -> dict[str, str]:
+    """Settings with a clear advice that this computer does not follow: name -> value."""
+    return {i["name"]: i["advised"] for i in items if i["advised"] not in ("any", "default") and i["value"] != i["advised"]}
 
 
 def collect_ollama_settings() -> list[dict]:

@@ -61,7 +61,8 @@ def explain(use: str, usage: Usage | None, size: int) -> tuple[str, bool]:
         text = f"What your Pi sends before you type was not measured yet, so {least:,} is a guess."
     else:
         text = (f"{USES[use].name} needs about {least:,} tokens, which is {_pages(least)}: "
-                + ("a normal conversation." if use == "chat" else "a long document and questions about it."))
+                + {"chat": "a normal conversation.", "best": "hard questions, with room to think before each answer."}.get(
+                    use, "a long document and questions about it."))
     if size < least:
         return f"{text} {size:,} is less, so text will be cut off.", True
     return text + (f" {size:,} ({_pages(size)}) leaves more room, but takes more memory." if size > least else ""), False

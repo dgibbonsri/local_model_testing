@@ -139,7 +139,7 @@ def _stoppable(should_stop):
 
 
 def generate(host: str, model: str, prompt: str, timeout: float = 180.0,
-             options: dict | None = None, should_stop=None) -> GenerateResult:
+             options: dict | None = None, should_stop=None, think: bool | str = False) -> GenerateResult:
     """Stream a generation; capture TTFT from the first chunk.
 
     `should_stop` is polled all the time, also while waiting; closing the stream makes Ollama stop too.
@@ -150,7 +150,7 @@ def generate(host: str, model: str, prompt: str, timeout: float = 180.0,
         "model": model,
         "prompt": prompt,
         "stream": True,
-        "think": False,
+        "think": think,
         "options": options or {},
     }
     url = f"{host}/api/generate"
@@ -401,7 +401,17 @@ def context_of(shown: dict) -> int | None:
     return value or None
 
 
+DRAFT = "draft_num_predict"
 NOT_SET = {"num_gpu": -1, "num_thread": 0}  # what makes Ollama decide, as if nothing was stored
+
+
+def draft_of(shown: dict) -> int | None:
+    """Words the model guesses ahead at each step, 0 if it could but doesn't, None if it has no part that can."""
+    value = built_in(shown, DRAFT)
+    if value is None and any(key.endswith(".nextn_predict_layers") and layers
+                             for key, layers in (shown.get("model_info") or {}).items()):
+        return 0  # Ollama wants to be told how many for these
+    return value
 
 
 def let_ollama_decide(host: str, name: str, options: dict) -> dict:
@@ -416,11 +426,14 @@ def let_ollama_decide(host: str, name: str, options: dict) -> dict:
 
 
 def store_options(host: str, name: str, options: dict) -> None:
-    """Store settings in an installed model, for every program that uses it. None means Ollama decides.
+    """Store settings in an installed model, for every program that uses it. None means Ollama decides,
+    except for draft tokens, which then stay as they are.
 
     The changed model is made and checked under another name first, so a problem leaves
     the model as it was.
     """
+    options = {key: value for key, value in options.items() if key != DRAFT or value is not None}
+
     def rest(shown):
         return ([shown.get(key) for key in ("template", "system", "renderer", "parser", "capabilities", "messages")],
                 [p for p in _parameters(shown) if p[0] not in options])

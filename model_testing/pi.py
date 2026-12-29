@@ -392,6 +392,60 @@ def restore_context(host: str, model: str, state: dict) -> None:
         _write("settings.json", settings)
 
 
+PI_LEVELS = ("off", "minimal", "low", "medium", "high")  # that Pi knows without being told what to send
+MORE_LEVELS = ("xhigh", "max")
+
+
+def level_name(value) -> str | None:
+    """Pi's name for one of Ollama's thinking levels, or None if it has none."""
+    name = "off" if value is False else "medium" if value is True else value
+    return name if name in (*PI_LEVELS, *MORE_LEVELS) else None
+
+
+def thinking_level(host: str, model: str) -> tuple[str, bool]:
+    """(the level Pi starts this model with, "" if that is Pi's own choice; does "off" really reach Ollama?)"""
+    provider, entries = ollama_models(host)
+    chosen = _read("settings.json").get("modelThinkingLevels")
+    level = chosen.get(f"{provider}/{model}") if isinstance(chosen, dict) else None
+    known = entries.get(model, {}).get("thinkingLevelMap")
+    return level if isinstance(level, str) else "", isinstance(known, dict) and isinstance(known.get("off"), str)
+
+
+def set_thinking(host: str, model: str, level: str) -> None:
+    """Choose the level Pi starts this model with, "" for Pi's own choice.
+
+    Without a word for "off" in its models.json, Pi sends nothing then, and Ollama lets the model think.
+    """
+    with _locked("models.json"):
+        config = _read("models.json")
+        providers = _providers(config)
+        provider = _provider_name(providers, host)
+        entry = next((m for m in (_models(providers[provider]) if provider else ()) if _is_chat(m) and m.get("id") == model), None)
+        if entry is None:
+            raise PiError(f"Pi does not have {model}.")
+        known = entry.get("thinkingLevelMap")
+        known = dict(known) if isinstance(known, dict) else {}
+        if not isinstance(known.get("off"), str):
+            known["off"] = "none"
+        if level in MORE_LEVELS and not isinstance(known.get(level), str):
+            known[level] = level
+        if level and (entry.get("thinkingLevelMap") != known or not entry.get("reasoning")):
+            entry.update(thinkingLevelMap=known, reasoning=True)
+            _write("models.json", config)
+    with _locked("settings.json"):
+        settings = _read("settings.json")
+        chosen = settings.get("modelThinkingLevels", {})
+        if not isinstance(chosen, dict):
+            raise PiError("The modelThinkingLevels part of settings.json is not in the expected form.")
+        key = f"{provider}/{model}"
+        after = {**{k: v for k, v in chosen.items() if k != key}, **({key: level} if level else {})}
+        if after != chosen:
+            settings["modelThinkingLevels"] = after
+            if not after:
+                del settings["modelThinkingLevels"]
+            _write("settings.json", settings)
+
+
 def remove_model(host: str, model: str) -> None:
     with _locked("models.json"):
         config = _read("models.json")

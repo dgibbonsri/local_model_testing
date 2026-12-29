@@ -9,7 +9,7 @@ from datetime import datetime
 from . import tuning
 from .metrics import fmt_duration, gpu_percent
 from .ollama_client import (
-    built_in, Cancelled, context_of, generate, let_ollama_decide, loaded_model, ModelInfo, OllamaError,
+    DRAFT,    built_in, Cancelled, context_of, draft_of, generate, let_ollama_decide, loaded_model, ModelInfo, OllamaError,
     show_model)
 from .questions import log_lines
 
@@ -42,7 +42,8 @@ def build_prompt(lines: int, seed: int | None = None) -> tuple[str, dict[str, st
 
 def stored_settings(shown: dict) -> dict:
     """The settings programs such as Pi get, because they are stored in the model."""
-    found = {"num_ctx": context_of(shown), **{key: built_in(shown, key) for key in ("num_gpu", "num_thread")}}
+    found = {"num_ctx": context_of(shown), **{key: built_in(shown, key) for key in ("num_gpu", "num_thread")},
+             DRAFT: draft_of(shown)}
     return {key: value for key, value in found.items() if value is not None}
 
 

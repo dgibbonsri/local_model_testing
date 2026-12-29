@@ -127,7 +127,8 @@ class GuidedDialog(tk.Toplevel):
     def _recommend(self, model, need):
         app = self.app
         return tuning.recommend_all([(model.name, model.size_bytes, model.context_length)], app.hardware, app.out_dir,
-                                    app.measured, needs={model.name: (need, self.use)})[model.name]
+                                    app.measured, needs={model.name: (need, self.use)}, drafts={
+                                        k: v[tuning.DRAFT] for k, v in app.tuning.items() if tuning.DRAFT in v})[model.name]
 
     def _plan(self, choice) -> list:
         app, page = self.app, self.app.models_page

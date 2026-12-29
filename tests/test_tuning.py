@@ -6,6 +6,7 @@ from unittest import mock
 
 from model_testing.ollama_client import Cancelled, list_models, OllamaError, used_by_others
 from model_testing.report import write_reports
+from model_testing import tuning
 from model_testing.tuning import (
     autotune, clean, describe, fit_note, Hardware, load_measured, measurement, recommend, recommend_all,
     hints, options_for, plan, save_measured, tested_sizes, with_earlier)

@@ -80,6 +80,8 @@ python -m model_testing [--host URL] [--runs N] [--timeout SEC]
   undoes it. Ollama is the only place where settings are kept. `apply_dialog.py` asks first where needed.
 - `model_testing/uses.py` — what a model is used for: the context it needs, and how much a typical turn reads and writes, which
   turns reading and writing speed into one time to compare settings by.
+- `model_testing/thinking.py` — a model's thinking levels: which there are, which suits a use, and a comparison of right answers and
+  time. `thinking_dialog.py` is its window; `pi.py` stores the level for Pi.
 - `model_testing/why.py` — the reason for each recommended setting and what it is based on: measured, estimated or from
   the model. Compares only tests that differ in one setting. `why_dialog.py` shows all of it for one model.
 - `model_testing/home.py` — what the Home page says: the settings each model really has in Ollama against what auto-tune
@@ -90,7 +92,7 @@ python -m model_testing [--host URL] [--runs N] [--timeout SEC]
 - `tests/` — unit tests with a fake Ollama server.
 - `model_testing/metrics.py` — aggregation, noise threshold and best model per job.
 - `model_testing/report.py` — saves, loads and deletes `results.json`.
-- `model_testing/server_settings.py` — Ollama's own settings and commands that change them.
+- `model_testing/server_settings.py` — Ollama's own settings: reads, changes and undoes them, or gives the commands.
 - `model_testing/__main__.py` — CLI orchestration.
 
 ## Non-goals

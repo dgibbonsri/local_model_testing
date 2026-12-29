@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import NamedTuple
 
 from . import pi_context, tuning
-from .ollama_client import _parameters
+from .ollama_client import _parameters, DRAFT
 from .uses import ranking, seconds, timed, USES
 
 MEASURED, ESTIMATE, GIVEN = "Measured", "Estimate", "From the model"
@@ -22,8 +22,6 @@ GIVEN_SETTINGS = {
     "repeat_penalty": "Holds back words that were just used. 1 is off.",
     "presence_penalty": "Pushes towards words not used yet, against going round in circles. 0 is off.",
     "frequency_penalty": "Holds back words the more often they were used. 0 is off.",
-    "draft_num_predict": "Words guessed ahead at each step and then checked, meant to answer faster. "
-                         "This app has not measured whether it helps here.",
 }
 
 
@@ -39,7 +37,9 @@ class Reason(NamedTuple):
 
 def value_text(key: str, value) -> str:
     if value is None:
-        return "not known" if key == "num_ctx" else "Ollama decides"
+        return "not known" if key == "num_ctx" else "as it is" if key == DRAFT else "Ollama decides"
+    if key == DRAFT and not value:
+        return "off"
     return "all" if key == "num_gpu" and value >= 99 else f"{value:,}"
 
 
@@ -52,6 +52,8 @@ def _named(key: str, trial: dict) -> str:
         return "Ollama's own choice"
     if key == "num_gpu":
         return "all on the GPU" if value >= 99 else f"{value} layers" if value else "CPU only"
+    if key == DRAFT:
+        return f"{value} ahead" if value else "none"
     return f"{value} thread{'' if value == 1 else 's'}"
 
 
@@ -182,6 +184,15 @@ def _why_threads(options, trials, hw, use=None, before=None) -> str:
     return "The model should fit on the GPU, so the CPU has hardly anything to do."
 
 
+def _why_draft(options, trials, use=None) -> str:
+    group = compared(DRAFT, options, trials, use)
+    if group:
+        return _comparison(DRAFT, options, group, use) + " How much it helps depends on the text: code is easier to guess."
+    if trials:
+        return "Other numbers were not timed with these settings. Auto-tune tries them."
+    return "Came with the model. Auto-tune finds out whether it helps on this computer."
+
+
 def reasons(used: dict | None, rec: tuning.Recommendation, measured: dict | None, hw: tuning.Hardware,
             size_bytes: int = 0, limit: int | None = None, usage=None, in_pi: bool = False,
             use: str | None = None) -> list[Reason]:
@@ -196,10 +207,12 @@ def reasons(used: dict | None, rec: tuning.Recommendation, measured: dict | None
     texts = {} if not options else {
         "num_ctx": _why_context(options, used, trials, limit, usage, in_pi, use, rec.counts),
         "num_gpu": (_why_gpu(options, trials, size_bytes, hw, use), ""),
-        "num_thread": (_why_threads(options, trials, hw, use, before), "")}
+        "num_thread": (_why_threads(options, trials, hw, use, before), ""),
+        DRAFT: (_why_draft(options, trials, use), "")}
     return [Reason(key, label, value_text(key, used.get(key)), value_text(key, options.get(key)) if options else "",
                    (MEASURED if trials else ESTIMATE) if options else "", *texts.get(key, ("", "")))
-            for key, label, *_ in tuning.OPTIONS]
+            for key, label, *_ in tuning.OPTIONS
+            if key != DRAFT or used.get(DRAFT) is not None]  # few models have it
 
 
 def given(shown: dict | None) -> list[Reason]:

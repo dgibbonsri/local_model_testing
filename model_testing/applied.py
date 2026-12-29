@@ -9,7 +9,7 @@ import json
 
 from . import pi, pi_context, tuning
 from .full_context import stored_settings
-from .ollama_client import OllamaError, show_model, store_options
+from .ollama_client import DRAFT, OllamaError, show_model, store_options
 
 KEYS = tuple(option[0] for option in tuning.OPTIONS)
 KEEP = 100  # changes to remember
@@ -18,6 +18,11 @@ KEEP = 100  # changes to remember
 def full(options: dict | None) -> dict:
     """All settings, None for what Ollama decides."""
     return {key: (options or {}).get(key) for key in KEYS}
+
+
+def _still(stored: dict, used: dict) -> bool:
+    """Does a model still have the settings of a change? Changes from older versions don't mention draft tokens."""
+    return all(used[key] == value for key, value in stored.items() if key != DRAFT or value is not None)
 
 
 def load(path: str) -> list[dict]:
@@ -50,7 +55,7 @@ def last(changes: list[dict], host: str, name: str, used: dict | None) -> dict |
     settings from before no longer belong to it.
     """
     change = next((c for c in reversed(changes) if (c["host"], c["model"]) == (host, name)), None)
-    return change if change and used and change["after"] == full(used) else None
+    return change if change and used and _still(change["after"], full(used)) else None
 
 
 def room_in_pi(context: int | None, usage) -> tuple[int | None, str]:
@@ -65,7 +70,7 @@ def room_in_pi(context: int | None, usage) -> tuple[int | None, str]:
 def apply(host: str, jobs: list[tuple], usage, in_pi, keep, progress=None, stopped=None) -> list[dict]:
     """Store settings in models: jobs are (ModelInfo, options). Returns the changes made.
 
-    Options left out are for Ollama to decide, except the context, which then stays as it is. Models named
+    Options left out are for Ollama to decide, except the context and draft tokens, which then stay as they are. Models named
     in `in_pi` get the same context in Pi. keep(change) is called when a change is made, and again once Pi
     has it too, so that a problem halfway can still be undone. Raises PiError.
     """
@@ -80,6 +85,7 @@ def apply(host: str, jobs: list[tuple], usage, in_pi, keep, progress=None, stopp
             before = full(stored_settings(show_model(host, name)))
             after = full(options)
             after["num_ctx"] = after["num_ctx"] or before["num_ctx"]
+            after[DRAFT] = before[DRAFT] if after[DRAFT] is None or before[DRAFT] is None else after[DRAFT]
             if after["num_ctx"] and model.context_length:
                 after["num_ctx"] = min(after["num_ctx"], model.context_length)
             store_options(host, name, after)
@@ -114,7 +120,7 @@ def undo(change: dict) -> None:
     host, name, before = change["host"], change["model"], change["before"]
     try:
         # Checked again here: the model may have changed while the window was open.
-        if full(stored_settings(show_model(host, name))) != change["after"]:
+        if not _still(change["after"], full(stored_settings(show_model(host, name)))):
             raise pi.PiError(f"{name} was changed by something else since, so nothing was undone.")
         store_options(host, name, before)
     except (OllamaError, ValueError, TypeError) as e:

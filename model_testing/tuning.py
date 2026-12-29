@@ -14,13 +14,14 @@ from typing import NamedTuple
 
 from .metrics import aggregate_model, gpu_percent
 from .ollama_client import (
-    block_count, Cancelled, context_of, create_model, generate, layers_of, let_ollama_decide, loaded_models, ModelInfo,
-    OllamaError, used_by_others)
+    block_count, Cancelled, context_of, create_model, DRAFT, draft_of, generate, layers_of, let_ollama_decide, loaded_models, ModelInfo,
+    OllamaError, show_model, used_by_others)
 from .questions import log_lines
 from .runner import run_model
 from .uses import ranking, USES
 
 # key, label, minimum, maximum, explanation
+DRAFTS = (2, 3, 4)  # draft tokens that auto-tune tries, besides the model's own and none; 6 was slower than none
 OPTIONS = [
     ("num_ctx", "Context (tokens)", 512, 1048576,
      "How much text the model keeps in view."),
@@ -28,6 +29,8 @@ OPTIONS = [
      "Part of the model on the GPU: 99 = all of it, 0 = none."),
     ("num_thread", "CPU threads", 1, 512,
      "For the part that is not on the GPU."),
+    (DRAFT, "Draft tokens", 0, 16,
+     "Words guessed ahead at each step and then checked. Right guesses save time, wrong ones cost some."),
 ]
 # Common context sizes, for lists to choose from.
 CONTEXTS = (4096, 8192, 12288, 16384, 24576, 32768, 49152, 65536, 98304, 131072, 262144)
@@ -58,7 +61,7 @@ FOR ONE CHAT
 Inside `ollama run`, type:  /set parameter num_ctx 16384
 
 EVERY MODEL (server-wide)
-Open "Server settings" above, type the value you want and copy the command.
+Open "Server settings" above, type the value you want and click Apply. "Undo" puts back the old one.
 """
 
 
@@ -215,7 +218,7 @@ def clean(values: dict) -> dict:
 
 
 def describe(options: dict | None) -> str:
-    names = {"num_ctx": "ctx", "num_gpu": "gpu", "num_thread": "threads"}
+    names = {"num_ctx": "ctx", "num_gpu": "gpu", "num_thread": "threads", DRAFT: "draft"}
     return " ".join(f"{names[k]}={options[k]}" for k in names if (options or {}).get(k) is not None) or "default"
 
 
@@ -344,7 +347,8 @@ def hints(shown: dict | None, hw: Hardware | None, context_length: int | None = 
         span = f"{low} to {hw.fast_cores}" if low < hw.fast_cores else f"{low}"
         total = f", {hw.threads} threads in all" if hw.threads else ""
         threads += f" {hw.fast_cores} main cores{total}; try {span}."
-    return {"num_ctx": context, "num_gpu": gpu, "num_thread": threads}
+    return {"num_ctx": context, "num_gpu": gpu, "num_thread": threads,
+            DRAFT: "Blank = stays as it is, 0 = off. The answers stay the same."}
 
 
 def choices(hw: Hardware | None, context_length: int | None = None) -> dict[str, list[int]]:
@@ -352,6 +356,7 @@ def choices(hw: Hardware | None, context_length: int | None = None) -> dict[str,
     cores = hw.fast_cores if hw else 0
     return {"num_ctx": [size for size in CONTEXTS if size <= (context_length or CONTEXTS[-1])],
             "num_gpu": [0, 99],
+            DRAFT: [0, *DRAFTS],
             "num_thread": sorted({max(1, cores - n) for n in (0, 2, 4)}) if cores else []}
 
 
@@ -378,9 +383,11 @@ def options_for(context: int, own: dict | None, measured: dict | None, hw: Hardw
         base = own or (measured or {}).get("options")
         if not base:
             return {"num_ctx": context}
+        draft = base.get(DRAFT)
         if context > base.get("num_ctx", 0):  # those GPU layers may not fit next to more context
-            base = {"num_thread": base.get("num_thread") or _split_threads(hw)}
-    return {"num_ctx": context, **{key: base.get(key) for key in ("num_gpu", "num_thread")}}
+            base = {"num_thread": base.get("num_thread") or _split_threads(hw), DRAFT: draft}
+    found = {"num_ctx": context, **{key: base.get(key) for key in ("num_gpu", "num_thread")}}
+    return found if base.get(DRAFT) is None else {**found, DRAFT: base[DRAFT]}
 
 
 def _split_threads(hw: Hardware) -> int | None:
@@ -409,6 +416,21 @@ def measurement(result: dict, size_bytes: int, hw: Hardware) -> dict:
             "vram_bytes": hw.vram_bytes, "ram_bytes": hw.ram_bytes, "fast_cores": hw.fast_cores}
 
 
+def fill_drafts(measured: dict[str, dict], full: dict[str, list[dict]], used: dict[str, dict]) -> bool:
+    """Write down which draft tokens older results were made with: those stored in the model, as nothing changed them then."""
+    changed = False
+    for name, options in used.items():
+        if options.get(DRAFT) is None:
+            continue
+        m = measured.get(name)
+        for old in [*([m["options"], *(t["options"] for t in m["trials"])] if m else []),
+                    *(r["options"] for r in full.get(name, ()))]:
+            if DRAFT not in old:
+                old[DRAFT] = options[DRAFT]
+                changed = True
+    return changed
+
+
 def _outdated(name: str, m: dict, size_bytes: int, hw: Hardware, failures: list[tuple]) -> str:
     """Why an auto-tune result no longer counts, or "" if it does."""
     if not m["trials"]:  # saved before trials were kept, when split models were misjudged
@@ -427,10 +449,12 @@ def _outdated(name: str, m: dict, size_bytes: int, hw: Hardware, failures: list[
 
 
 def recommend_all(models: list[tuple], hw: Hardware, out_dir: str, measured: dict[str, dict],
-                  current: list[dict] | None = None, needs: dict[str, tuple] | None = None) -> dict[str, Recommendation]:
+                  current: list[dict] | None = None, needs: dict[str, tuple] | None = None,
+                  drafts: dict[str, int] | None = None) -> dict[str, Recommendation]:
     """Recommendations for (name, size, context length) models: measured, or else estimated.
 
     `needs`: model name -> (context it needs, its use). Without it, what the last auto-tune was asked for counts.
+    `drafts`: model name -> draft tokens stored in it, for models that have them. An estimate keeps those.
     """
     failures = _memory_failures(out_dir, current)
     oom, found = find_oom(failures), {}
@@ -461,6 +485,8 @@ def recommend_all(models: list[tuple], hw: Hardware, out_dir: str, measured: dic
                 continue
             note = f" The auto-tune result of {day} is not used because {problem}. Run it again."
         options, reason = recommend(name, size_bytes, context_length, hw, oom, need)
+        if options and (drafts or {}).get(name) is not None:
+            options[DRAFT] = drafts[name]
         found[name] = Recommendation(
             options, (f"Estimate from your hardware. {reason}" if options else reason) + note)
     return found
@@ -535,11 +561,13 @@ def plan(model: ModelInfo, hw: Hardware, context: int, current: dict | None = No
 
     `up_to` also tries every common context size up to that one (0: no other); None tries twice the
     context. `gpu` and `threads` choose what is varied. `extra` holds the user's own values, as
-    ("num_gpu" or "num_thread", value).
+    ("num_gpu", "num_thread" or "draft_num_predict", value).
     """
     limit = model.context_length or 1048576
     context = min(context, limit)
-    base = {"num_ctx": context}
+    draft = (current or {}).get(DRAFT)  # None: the model has no part that guesses ahead
+    kept = {} if draft is None else {DRAFT: draft}
+    base = {"num_ctx": context, **kept}
     steps: list[Step] = []
 
     def add(name: str, why: str, options: dict, later: str = "", mine: bool = False):
@@ -548,7 +576,7 @@ def plan(model: ModelInfo, hw: Hardware, context: int, current: dict | None = No
             steps.append(Step(name, why, options, later, mine))
 
     # 1. The user's settings, and where the model runs.
-    if current:
+    if set(current or ()) - {DRAFT}:
         add("own", "Your current settings", dict(current))
     add("auto", "Ollama decides", base)
     may_fit = 0 < model.size_bytes < hw.vram_bytes
@@ -568,17 +596,23 @@ def plan(model: ModelInfo, hw: Hardware, context: int, current: dict | None = No
             "+ best GPU", count in own)
     if hw.vram_bytes and gpu and usual:
         add("both", "More on the GPU", base, "gpu=a few more + best threads")
-    # 3. More context, in case that costs nothing.
+    # 3. Words guessed ahead.
+    if draft is not None:
+        mine = [value for key, value in extra if key == DRAFT]
+        for count in [n for n in (*DRAFTS, 0) if n != draft] + mine:
+            add(f"draft:{count}", f"{count} draft tokens" if count else "No draft tokens", {**base, DRAFT: count},
+                "+ best so far", count in mine)
+    # 4. More context, in case that costs nothing.
     sizes = ([context * 2] if up_to is None
              else [*(c for c in CONTEXTS if context < c < up_to), *([up_to] if up_to > context else [])])
     for size in sizes:
         if size <= limit:
             add(f"ctx:{size}", "Twice the context" if up_to is None else f"{size:,} context",
-                {"num_ctx": size}, "+ best so far")
+                {**base, "num_ctx": size}, "+ best so far")
             if may_fit and usual:
                 add(f"share:{size}", f"{size:,}, shared with CPU",
-                    {"num_ctx": size, "num_thread": _split_threads(hw)}, "if needed")
-    # 4. Is the result real? One test can be off by a few percent, and short texts don't fill the memory.
+                    {**base, "num_ctx": size, "num_thread": _split_threads(hw)}, "if needed")
+    # 5. Is the result real? One test can be off by a few percent, and short texts don't fill the memory.
     add("again:1", "Best, once more", {}, "best so far, if another is close")
     add("again:2", "Second best, once more", {}, "second best, if it is close")
     add("full:1", "Fill the whole context", {}, "best of all")
@@ -641,6 +675,12 @@ def autotune(host: str, model: ModelInfo, hw: Hardware, context: int, current: d
     """
     from . import full_context  # which needs this module
     context = min(context, model.context_length or 1048576)
+    if DRAFT not in (current or {}):  # not known for a model that was just installed
+        try:
+            draft = draft_of(show_model(host, model.name))
+        except (OllamaError, ValueError, TypeError, AttributeError):
+            draft = None
+        current = {**(current or {}), **({} if draft is None else {DRAFT: draft})}
     trials: dict[tuple, dict] = {}
     report = on_step or (lambda *_: None)
 
@@ -724,7 +764,7 @@ def autotune(host: str, model: ModelInfo, hw: Hardware, context: int, current: d
         """What the next group builds on: the fastest so far with the context the user asked for."""
         tried = [t for t in trials.values() if t["options"].get("num_ctx", 0) >= context]
         if not tried:  # the user left out all tests of where the model runs
-            return {"options": {"num_ctx": context}, "gpu_percent": None}
+            return {"options": {"num_ctx": context, **{k: v for k, v in current.items() if k == DRAFT}}, "gpu_percent": None}
         return max((t for t in tried if t["speed"]), key=ranking(tried, use), default=None)
 
     def whole(trial: dict) -> bool:
@@ -777,7 +817,7 @@ def autotune(host: str, model: ModelInfo, hw: Hardware, context: int, current: d
             else:
                 (again if kind == "again" else fill)(step, trial)
             continue
-        now = "context" if kind in ("ctx", "share") else "threads" if kind in ("threads", "both") else "place"
+        now = "context" if kind in ("ctx", "share") else "threads" if kind in ("threads", "both") else kind if kind == "draft" else "place"
         if now != group:
             group, base = now, start()
             largest = base["options"].get("num_ctx", 0) if base else 0
@@ -805,10 +845,12 @@ def autotune(host: str, model: ModelInfo, hw: Hardware, context: int, current: d
             if whole(base) and not step.mine:
                 reason = "no effect, all on the GPU"
             options = {**base["options"], "num_thread": options["num_thread"]}
+        elif kind == "draft":
+            options = {**base["options"], DRAFT: options[DRAFT]}
         elif kind == "ctx":
             if options["num_ctx"] <= largest:
                 reason = "the best so far has this much"
-            options = {**base["options"], **options}
+            options = {**base["options"], "num_ctx": options["num_ctx"]}
         elif kind == "share" and not (tried and whole(before) and (tried[0]["error"] or not whole(tried[0]))):
             reason = "not needed"
         if reason:

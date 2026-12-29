@@ -38,7 +38,7 @@ To start the app, double-click `launch.bat` on Windows or run
     chat, coding, best answers and long documents; click one to see its runs. "Speed over time" charts a model
     across benchmarks, and "Edit note" labels a benchmark with what you changed. In the Change
     column, ≈ means the difference is within normal variation and may be chance.
-- **Tuning** - settings per model with recommendations, plus copyable commands for
+- **Tuning** - settings per model with recommendations, and
   Ollama's server settings (see [Tuning](#tuning)). Auto-tune shows the tests it
   plans for a model, usually about 10, and offers to save the fastest settings. Its result also becomes the
   recommendation for that model.
@@ -108,6 +108,7 @@ auto-tune did and whether the model passed with a full context. The reasons on "
 | --- | --- | --- | --- |
 | Chat | 8,192 | 300 tokens | 400 tokens |
 | Coding with Pi | what your Pi was measured to need | 2,000 tokens | 400 tokens |
+| Best answers | 16,384 | 500 tokens | 1,500 tokens, with thinking |
 | Long documents | 32,768 | 12,000 tokens | 500 tokens |
 
 Auto-tune shows why that much context is needed, with the number of tokens your own Pi sends before you type, and warns if you choose less.
@@ -116,6 +117,20 @@ You can change the size there for each model; it is remembered until you give th
 Models that Pi has start as "Coding with Pi", others as "Chat". Until you choose, a model is never recommended less context than
 it has now. The sizes of a turn are assumptions, in `model_testing/uses.py`. If a model was only tuned with less context than it
 needs, the recommendation keeps the needed context, builds on what was best before, and counts as an estimate until you auto-tune again.
+
+**Draft tokens** are words that some models guess ahead at each step and then check. The answers stay the same, only the speed changes: on the
+author's laptop gemma4:26b wrote code at 17 tok/s with 3 of them, 10 without and 10 with 6. Auto-tune tries 2, 3, 4 and none. The field
+only shows for models that can do this.
+
+**Thinking** before the answer can't be stored in a model: each program asks for it. For models that let you choose, the Tuning page shows
+the levels, which one suits the use, and sets the level Pi starts that model with. Choosing Off there also makes Pi tell Ollama so
+(`thinkingLevelMap` in Pi's `models.json`); without that, Pi sends nothing and Ollama lets the model think anyway. **Compare
+thinking…** asks 12 questions with each level and shows the right answers and the time per answer. Results are kept in
+`thinking.json` (not committed).
+
+**Server settings** apply to every model. Apply stores a value and restarts Ollama where it runs as a service, asking for your
+password if it is one of the whole system. On Windows and macOS, quit Ollama and open it again. Undo puts back the value from before, and
+"Use Ollama's default" removes the one this app stored. Where the app can't do this, it shows a command to copy instead.
 
 Recommendations start as estimates from model size, GPU memory, RAM, CPU cores and
 earlier out-of-memory errors. After an auto-tune, its best result becomes the
@@ -131,7 +146,7 @@ show what more context costs. You can leave out trying GPU layers or CPU threads
 The window lists every test before you start. Untick those you don't want, or add your own number of CPU threads or GPU
 layers. The order is: the settings in use; where the model runs (Ollama decides, all on the GPU if the model is smaller than
 its memory, a few more layers than Ollama picks, CPU only); CPU threads (all main cores, two fewer, four fewer), using the
-fastest so far; more GPU layers with the best threads; then more context. Each test times writing and also reading, with about 1,500
+fastest so far; more GPU layers with the best threads; draft tokens, if the model has them; then more context. Each test times writing and also reading, with about 1,500
 tokens of new text. If a second result comes within 10% of the best, both are tested once more and the average counts. Finally the
 winner's whole context is filled; if that fails, it is dropped and the next best is checked. "+ best GPU" and "+ best so far" mean that part depends on earlier tests. While it runs,
 each test shows whether it is waiting, running, done or skipped, and why it was skipped. The one that takes the least time for a typical turn, with at least the context

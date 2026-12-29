@@ -14,6 +14,7 @@ class Use(NamedTuple):
 USES = {
     "chat": Use("Chat", 8192, 300, 400),
     "pi": Use("Coding with Pi", 24576, 2000, 400),      # a file or the output of a command, then the next step
+    "best": Use("Best answers", 16384, 500, 1500),      # a hard question; much of the reply is thinking
     "long": Use("Long documents", 32768, 12000, 500),   # about 25 pages, then a summary
 }
 

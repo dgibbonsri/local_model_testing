@@ -7,7 +7,7 @@ from tkinter import ttk
 from . import tuning, ui
 from .uses import seconds
 
-KINDS = {"CPU threads": "num_thread", "GPU layers": "num_gpu"}
+KINDS = {"CPU threads": "num_thread", "GPU layers": "num_gpu", "Draft tokens": tuning.DRAFT}
 
 
 class PlanBox(ttk.Frame):
@@ -60,7 +60,7 @@ class PlanBox(ttk.Frame):
         self.kind_box.selection_clear()
         self.value.set("")
         self.value_box.configure(values=(
-            [0, 99] if KINDS[self.kind.get()] == "num_gpu" else list(range(1, (hw.threads or 16) + 1))))
+            [0, 99] if KINDS[self.kind.get()] == "num_gpu" else list(range(0, 11)) if KINDS[self.kind.get()] == tuning.DRAFT else list(range(1, (hw.threads or 16) + 1))))
 
     # ---- what to do ----
 
@@ -95,11 +95,15 @@ class PlanBox(ttk.Frame):
                 raise ValueError(f"Type how many {self.kind.get()} to try.")
             if key == "num_thread" and threads and value > threads:
                 raise ValueError(f"This computer has {threads} threads. More would only slow it down.")
+            able = [name for name in self.targets() if key != tuning.DRAFT or (self.app.tuning.get(name) or {}).get(key) is not None]
+            if not able:
+                raise ValueError("This model has no part that guesses ahead, so draft tokens do nothing.")
         except ValueError as e:
             self.say(str(e), ui.ERR)
             return
-        step_id = f"{'gpu' if key == 'num_gpu' else 'threads'}:{value}"
-        for name in self.targets():
+        kind = {"num_gpu": "gpu", "num_thread": "threads"}.get(key, "draft")
+        step_id = f"{kind}:{value}"
+        for name in able:
             if (key, value) not in self.extra.setdefault(name, []):
                 self.extra[name].append((key, value))
             self.left_out.get(name, set()).discard(step_id)
