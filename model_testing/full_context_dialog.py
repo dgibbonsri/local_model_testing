@@ -42,6 +42,7 @@ class FullContextDialog(tk.Toplevel):
         self.which = tk.StringVar(value=STORED)
         self.which_box = ttk.Combobox(row, textvariable=self.which, width=30, values=[
             STORED, *(str(size) for size in tuning.CONTEXTS)])
+        ui.tip(self.which_box, "Which context size to fill: the one stored in each model, or the same size for all.")
         self.which_box.pack(side="left", padx=px(8))
         self.which_box.bind("<<ComboboxSelected>>", lambda _e: self.which_box.selection_clear())
         ttk.Label(row, text="or choose or type a context size", style="Muted.TLabel",

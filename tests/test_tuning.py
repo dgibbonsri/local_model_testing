@@ -5,10 +5,9 @@ import unittest
 from unittest import mock
 
 from model_testing.ollama_client import Cancelled, list_models, OllamaError, used_by_others
-from model_testing.report import write_reports
 from model_testing import tuning
 from model_testing.tuning import (
-    autotune, clean, describe, fit_note, Hardware, load_measured, measurement, recommend, recommend_all,
+    autotune, clean, describe, detect_hardware, fit_note, Hardware, load_measured, measurement, recommend, recommend_all,
     hints, options_for, plan, save_measured, tested_sizes, with_earlier)
 from tests.fake_ollama import FakeOllama
 
@@ -34,13 +33,12 @@ class Recommend(unittest.TestCase):
         m["when"] = "20261227T120000Z"
         with tempfile.TemporaryDirectory() as out:
             def ask(size=size, hw=HW, measured={"m": m}):
-                return recommend_all([("m", size, None)], hw, out, measured)["m"]
+                return recommend_all([("m", size, None)], hw, measured, {"m": failed})["m"]
+
+            failed = []
 
             def fail(when, options):
-                os.makedirs(os.path.join(out, when))
-                with open(os.path.join(out, when, "results.json"), "w") as f:
-                    json.dump({"models": [{"model": "m", "error": "out of memory",
-                                           "tuning": options}]}, f)
+                failed.append({"when": when, "options": options, "error": "out of memory"})
 
             path = os.path.join(out, "autotune.json")
             save_measured(path, {"m": m, "broken": {"when": "x"}})
@@ -74,7 +72,7 @@ class Recommend(unittest.TestCase):
         m = measurement({"best": trials[0], "trials": trials, "use": "chat"}, 10**10, HW)
         with tempfile.TemporaryDirectory() as out:
             def ask(need, use, measured={"m": m}, size=10**10):
-                return recommend_all([("m", size, 262144)], HW, out, measured, needs={"m": (need, use)})["m"]
+                return recommend_all([("m", size, 262144)], HW, measured, needs={"m": (need, use)})["m"]
             self.assertEqual(ask(8192, "pi").options["num_thread"], 10)
             self.assertEqual(ask(32768, "long").options, {"num_ctx": 32768, "num_thread": 8})
             self.assertIsNone(ask(24576, "pi").speed)  # 32,768 was timed, but was much slower than 8,192
@@ -87,15 +85,15 @@ class Recommend(unittest.TestCase):
             self.assertEqual(ask(24576, "pi", {}, 2 * 10**9).options, {"num_ctx": 24576, "num_gpu": 99})
             self.assertNotIn("num_gpu", ask(24576, "pi", {}, 3300 * 10**6).options)  # fits at 8K, not at 24K
 
-    def test_reports_show_the_auto_tune_result(self):
-        trial = {"why": "x", "options": {"num_ctx": 4096}, "speed": 9.0, "gpu_percent": None, "error": None}
-        m = measurement({"best": trial, "trials": [trial]}, 10**9, HW)
-        with FakeOllama() as fake, tempfile.TemporaryDirectory() as out, \
-                mock.patch("model_testing.report.detect_hardware", return_value=HW):
-            result = {"model": "tiny:1b", "size_bytes": 10**9, "prompts": [], "error": None}
-            saved = write_reports([result], out, fake.host, 1, measured={"tiny:1b": m})
-            self.assertEqual(saved["summaries"][0]["recommended"]["options"], {"num_ctx": 4096})
-            self.assertIn("Measured: 9.0 tok/s", saved["summaries"][0]["recommended"]["reason"])
+    def test_running_out_with_more_context_than_needed(self):
+        def ask(size):
+            failed = {"m": [{"when": "20261228T120000Z", "options": {"num_ctx": size}, "error": "out of memory"}]}
+            return recommend_all([("m", 10**10, 262144)], HW, {}, failed, needs={"m": (16384, "chat")})["m"].options
+        self.assertEqual(ask(16384)["num_gpu"], 0)
+        self.assertNotIn("num_gpu", ask(131072))  # Ollama may manage the needed size
+
+    def test_hardware_of_this_computer(self):
+        self.assertGreater(detect_hardware().fast_cores, 0)
 
     def test_fit_note(self):
         self.assertFalse(fit_note(10**11, HW)[0])

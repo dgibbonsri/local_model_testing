@@ -35,15 +35,18 @@ class TuneOptions(ttk.Frame):
             self.use_box = ttk.Combobox(self.row, values=[u.name for u in USES.values()], width=15, state="readonly")
             self.use_box.set(USES[use].name)
             self.use_box.bind("<<ComboboxSelected>>", self._use_chosen)
+            ui.tip(self.use_box, "What you use this model for. It sets the context, and how much reading and writing speed count.")
             self.use_box.pack(side="left", padx=px(8))
         boxes = []
         if use:
             ttk.Label(self.row, text="Context", style="Card.TLabel").pack(side="left")
             boxes.append(ttk.Combobox(self.row, textvariable=self.context, values=sizes, width=8))
+            ui.tip(boxes[0], "Tokens you need the model to read at once. The settings are tuned for this size.")
             boxes[0].pack(side="left", padx=px(8))
         ttk.Label(self.row, text="and compare up to" if use else "Compare with context up to",
                   style="Card.TLabel").pack(side="left")
         boxes.append(ttk.Combobox(self.row, textvariable=self.up_to, values=[ONE, TWICE, *sizes], width=14))
+        ui.tip(boxes[-1], "Also tries larger sizes, up to this one. If they are as fast, you get more context for free.")
         boxes[-1].pack(side="left", padx=px(8))
         row = ttk.Frame(self, style="Plain.TFrame")
         row.pack(fill="x", pady=(px(6), 0))

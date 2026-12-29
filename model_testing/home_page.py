@@ -36,6 +36,7 @@ class HomePage(ttk.Frame):
         self.fix_label = ttk.Label(self.top)
         self.fix_label.pack(side="left")
         self.fix_btn = ttk.Button(self.top, style="Accent.TButton", command=self.do_fix)
+        ui.tip(self.fix_btn, "Takes care of what the line on the left says, or goes to where you can.")
 
         facts = ttk.Frame(self)
         facts.pack(fill="x", pady=(0, px(10)))
@@ -45,10 +46,14 @@ class HomePage(ttk.Frame):
         self.computer.outer.grid(row=0, column=0, sticky="nsew", padx=(0, px(10)))
         self.computer.columnconfigure(1, weight=1)
         self.facts = {}
-        for row, name in enumerate(("CPU", "GPU", "Memory")):
+        for row, (name, about) in enumerate((
+                ("CPU", "Runs what doesn't fit on the GPU. Its main cores matter most."),
+                ("GPU", "Runs models fastest. Its free memory decides how large a model can be and still be fast."),
+                ("Memory", "For models, or parts of them, that don't fit on the GPU."))):
             ttk.Label(self.computer, text=name, style="Muted.TLabel").grid(
                 row=row, column=0, sticky="nw", padx=(0, px(14)), pady=px(3))
             self.facts[name] = ttk.Label(self.computer, style="Card.TLabel", justify="left")
+            ui.tip(self.facts[name], about)
             self.facts[name].grid(row=row, column=1, sticky="w", pady=px(3))
         card = ui.card(facts, px=px)
         card.outer.grid(row=0, column=1, sticky="nsew")
@@ -93,6 +98,7 @@ class HomePage(ttk.Frame):
         row = ttk.Frame(card, style="Plain.TFrame")
         row.pack(fill="x", pady=(0, px(4)))
         self.settings = ttk.Label(row, style="Muted.TLabel")
+        ui.tip(self.settings, "Settings of Ollama itself, which apply to every model. default = Ollama decides.")
         self.settings.pack(side="left")
         self._link(row, "Server settings", self.go_server).pack(side="right")
         row = ttk.Frame(card, style="Plain.TFrame")
@@ -234,15 +240,7 @@ class HomePage(ttk.Frame):
                                 else "Ollama runs on another computer, so its settings can't be shown.")
         self.status, rows = {}, []
         for m in models:
-            used = pi_page.used.get(m.name)
-            if used is None and not pi_page.used_known:
-                status = home.Status("Looking…", "muted", "")
-            elif not local:
-                status = home.Status("—", "muted", "Settings can only be measured for Ollama on this computer.")
-            else:
-                rec = app.recommended.get(m.name)
-                need, use = app.need_of(m)
-                status = home.model_status(used, app.measured.get(m.name), bool(rec and rec.counts), use, need)
+            used, status = pi_page.used.get(m.name), app.status_of(m)
             self.status[m.name] = status
             used, memory = used or {}, self.loaded.get(m.name)
             on_gpu = f", {100 * memory['vram_bytes'] / memory['size_bytes']:.0f}% on the GPU" if (

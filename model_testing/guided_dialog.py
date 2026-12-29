@@ -126,8 +126,8 @@ class GuidedDialog(tk.Toplevel):
 
     def _recommend(self, model, need):
         app = self.app
-        return tuning.recommend_all([(model.name, model.size_bytes, model.context_length)], app.hardware, app.out_dir,
-                                    app.measured, needs={model.name: (need, self.use)}, drafts={
+        return tuning.recommend_all([(model.name, model.size_bytes, model.context_length)], app.hardware, app.measured,
+                                    app.full_results, needs={model.name: (need, self.use)}, drafts={
                                         k: v[tuning.DRAFT] for k, v in app.tuning.items() if tuning.DRAFT in v})[model.name]
 
     def _plan(self, choice) -> list:
@@ -376,8 +376,8 @@ class _Job:
         options = self.options
         if not options:
             need = self._need()
-            options = tuning.recommend_all([(model.name, model.size_bytes, model.context_length)], self.hw, self.app.out_dir,
-                                           {}, needs={model.name: (need, self.use)})[model.name].options
+            options = tuning.recommend_all([(model.name, model.size_bytes, model.context_length)], self.hw, {},
+                                           self.app.full_results, needs={model.name: (need, self.use)})[model.name].options
             if not options:
                 raise OllamaError("This model is too big for this computer.")
         in_pi = self.in_pi | ({model.name} if self.use == "pi" else set())

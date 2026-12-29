@@ -42,14 +42,16 @@ class MaxContextDialog(tk.Toplevel):
         names = [m.name for m in self.models]
         self.name = tk.StringVar(value=selected if selected in names else names[0])
         self.model_box = ttk.Combobox(row, textvariable=self.name, state="readonly", width=34, values=names)
+        ui.tip(self.model_box, "The model to test.")
         self.model_box.pack(side="left", padx=px(8))
         self.model_box.bind("<<ComboboxSelected>>", lambda _e: self._pick_model())
         self.first, self.last = tk.StringVar(), tk.StringVar()
         self.range_boxes = []
-        for text, var in (("Context from", self.first), ("to", self.last)):
+        for text, var, about in (("Context from", self.first, "The smallest context size to test."),
+                                 ("to", self.last, "The largest context size to test. The model's own limit is the most.")):
             ttk.Label(row, text=text, style="Card.TLabel").pack(side="left", padx=(px(8), 0))
             field = ttk.Combobox(row, textvariable=var, width=9)
-            field.pack(side="left", padx=px(8))
+            ui.tip(field, about).pack(side="left", padx=px(8))
             for event in ("<<ComboboxSelected>>", "<Return>", "<FocusOut>"):
                 field.bind(event, lambda _e: self._set_range())
             self.range_boxes.append(field)

@@ -6,7 +6,7 @@ import time
 import tkinter as tk
 from tkinter import messagebox, ttk
 
-from . import pi_context, tuning, ui
+from . import home, pi_context, tuning, ui
 from .autotune_dialog import merged, show_need, TuneOptions
 from .autotune_plan import PlanBox
 from .metrics import fmt_duration, fmt_size_gb
@@ -81,11 +81,13 @@ class AutoTuneManyDialog(tk.Toplevel):
         self.plan_title.pack(side="left")
         ttk.Label(row, text="Used for", style="Card.TLabel").pack(side="left", padx=(px(16), px(6)))
         self.use_box = ttk.Combobox(row, values=[u.name for u in USES.values()], width=15, state="readonly")
+        ui.tip(self.use_box, "What you use the selected model for. It sets the context, and how much reading and writing speed count.")
         self.use_box.pack(side="left")
         self.use_box.bind("<<ComboboxSelected>>", self._use_chosen)
         ttk.Label(row, text="Context", style="Card.TLabel").pack(side="left", padx=(px(12), px(6)))
         self.context = tk.StringVar()
         self.context_box = ttk.Combobox(row, textvariable=self.context, values=list(tuning.CONTEXTS), width=8)
+        ui.tip(self.context_box, "Tokens you need the model to read at once. The settings are tuned for this size.")
         self.context_box.pack(side="left")
         self.context_box.bind("<<ComboboxSelected>>", lambda e: e.widget.selection_clear())
         self.context.trace_add("write", lambda *_: self._context_typed())
@@ -106,8 +108,8 @@ class AutoTuneManyDialog(tk.Toplevel):
 
     def _untuned(self) -> set:
         """Models without a usable auto-tune result for the context they use, except those too big to run."""
-        return {m.name for m in self.models if m.name not in self.too_big
-                and (not self._known(m.name).counts or self._other_context(m.name))}
+        return {m.name for m in self.models if m.name not in self.too_big and home.needs_tuning(
+            self._known(m.name).counts, self.app.measured.get(m.name), self._need(m.name)[0])}
 
     def _need(self, name) -> tuple[int, str]:
         """(context, use) to tune a model for."""

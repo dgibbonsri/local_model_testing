@@ -9,7 +9,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .metrics import params_billions
 from .model_facts import based_on, countries, known_release_date, lookup_origin
+from .ollama_client import ModelInfo
 from .tuning import Hardware
 
 CHECKED = "2026-12-27"
@@ -225,12 +227,30 @@ _ABILITIES = (("tools", "tools"), ("vision", "images"), ("audio", "audio"), ("th
 
 def _pick(name: str) -> Pick | None:
     name = name.lower().removesuffix("-tuned")  # a copy made by this app
+    if "/" in name:  # such as hf.co/unsloth/Qwen3.8-27B-GGUF:UD-IQ3_XXS
+        name = name.rsplit("/", 1)[-1].partition(":")[0].removesuffix("-gguf")
+        return next((p for p in MODELS if p.name.replace(":", "-") == name), None)
     return next((p for p in MODELS if p.name in (name, f"{name}:latest")), None)
 
 
-def good_for(name: str) -> str:
-    """What a model is best used for, or "—" if it isn't in MODELS."""
-    pick = _pick(name)
+def _original(model: ModelInfo, installed: list[ModelInfo]) -> Pick | None:
+    """What a copy with another name was made from, going by its weights. Ollama doesn't say."""
+    size, billions = model.size_bytes, params_billions(model.parameter_size)
+    if not size or not billions:
+        return None
+    for p in MODELS:  # their sizes are rounded to 0.01 GB
+        listed = params_billions(p.params)
+        if abs(size - p.size_bytes) < 1e7 and listed and abs(listed - billions) < 0.1 * billions:
+            return p
+    twins = (m for m in installed if abs(m.size_bytes - size) < 1e6 and (m.family, m.parameter_size, m.quantization) == (
+        model.family, model.parameter_size, model.quantization))
+    return next(filter(None, (_pick(m.name) for m in twins)), None)
+
+
+def good_for(name: str, installed: list[ModelInfo] = ()) -> str:
+    """What a model is best used for, or "—" if it isn't in MODELS. `installed`: to recognise copies."""
+    model = next((m for m in installed if m.name == name), None)
+    pick = _pick(name) or model and _original(model, installed)
     return pick.good_for if pick else "—"
 
 
@@ -246,7 +266,7 @@ def expected_speed(size_bytes: int, active: float, hw: Hardware) -> tuple[int, s
     """(rank, label) of a model on this hardware; lower ranks are faster.
 
     What the CPU has to read per token sets the speed. The limits were compared with
-    benchmarks on a laptop: 1.7 GB gave 14-22 tok/s, 2.9 GB gave 9, and 4.3 GB gave 8.
+    tests on a laptop: 1.7 GB gave 14-22 tok/s, 2.9 GB gave 9, and 4.3 GB gave 8.
     """
     if hw.ram_bytes and size_bytes > 0.85 * (hw.ram_bytes + hw.vram_bytes):
         return 4, TOO_BIG

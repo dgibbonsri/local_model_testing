@@ -1,8 +1,11 @@
 """Look and feel for the desktop app: dark ttk theme and reusable widgets."""
 from __future__ import annotations
 
+import re
 import tkinter as tk
 from tkinter import font as tkfont, ttk
+
+from . import tips
 
 BG, CARD, CARD2, LINE = "#0f1216", "#171c23", "#222a34", "#2f3946"
 TEXT, MUTED = "#e6e9ee", "#9aa5b3"
@@ -142,6 +145,8 @@ def apply_theme(root: tk.Tk, scale: float) -> None:
     st.map("Treeview.Heading", background=[("active", CARD2)], foreground=[("active", TEXT)])
     st.configure("Horizontal.TProgressbar", background=ACCENT, troughcolor=CARD2,
                  bordercolor=CARD2, lightcolor=ACCENT, darkcolor=ACCENT, thickness=px(10))
+    for kind in ("TButton", "TCheckbutton", "TCombobox", "TEntry", "TSpinbox", "TLabel"):
+        root.bind_class(kind, "<Enter>", _entered, add="+")
     st.configure("TPanedwindow", background=BG)
     st.configure("Sash", sashthickness=px(8), gripcount=0, background=BG)
 
@@ -195,12 +200,23 @@ def show_buttons(buttons, wanted, **place) -> None:
             b.pack(**place)
 
 
+def count(button, label: str, number: int) -> None:
+    """Name a button after what it does, with how many ticked rows it does that to: Remove…, Remove 3…"""
+    button.configure(text=re.sub(r"^\w+", lambda word: f"{word[0]} {number}", label) if number else label)
+
+
+def lines(texts, most=12) -> str:
+    """One per line, for a question that has to fit on the screen."""
+    return "\n".join([*texts[:most], *([f"and {len(texts) - most} more"] if len(texts) > most else [])])
+
+
 class Tip:
     """A small explanation that follows the pointer."""
 
     def __init__(self, widget):
         self.widget, self.text, self.window, self.waiting = widget, "", None, None
         widget.bind("<Leave>", lambda _e: self.show(""), add="+")
+        widget.bind("<Key>", lambda _e: self.show(""), add="+")
         widget.bind("<ButtonPress>", lambda _e: self.show(""), add="+")
         widget.bind("<Destroy>", lambda _e: self.show(""), add="+")
 
@@ -224,42 +240,32 @@ class Tip:
                          wraplength=int(root.winfo_width() * 0.35), highlightthickness=1, highlightbackground=LINE)
         label.pack()
         x = min(self.widget.winfo_pointerx(), root.winfo_rootx() + root.winfo_width() - label.winfo_reqwidth() - 8)
-        self.window.geometry(f"+{x}+{self.widget.winfo_pointery() + 18}")
+        y, height = self.widget.winfo_pointery(), label.winfo_reqheight()
+        below = y + 18 + height <= self.widget.winfo_screenheight()
+        self.window.geometry(f"+{x}+{y + 18 if below else y - height - 10}")
 
 
-# Heading of a column -> what it means.
-TIPS = {
-    "Good for": "What the model is best used for, from this app's own list. — means it isn't on the list.",
-    "Can do": "What it handles besides text: calling tools, reading images, hearing audio, thinking before it answers.",
-    "Released": "When the model came out. ~ means about: when its Hugging Face page was made.",
-    "Country": "Where the maker of the original model is based.",
-    "Size (b)": "Billions of parameters. More usually means better answers, but slower.",
-    "Params": "Number of parameters. More usually means better answers, but slower.",
-    "Quantization": "How far the weights were compressed. Fewer bits are smaller and faster, but less exact.",
-    "Size (GB)": "Size on disk. It needs at least this much memory to run.",
-    "Tok/s": "Tokens written per second, about 3/4 of a word each: the middle run of each prompt, averaged.",
-    "Tokens/sec": "Tokens written per second, about 3/4 of a word each. In Pi: at its context size if auto-tune "
-                  "tried that, or else in the newest benchmark.",
-    "Last tok/s": "Tokens written per second, about 3/4 of a word each, in the newest benchmark.",
-    "Change": "Compared with the model's run before it with the same prompts. ≈ means it could be chance.",
-    "Smartness": "Right answers to the 27 questions. \"old\" scores used easier questions and don't compare.",
-    "On GPU": "Share of the model in GPU memory. The rest runs on the CPU, which is slower.",
-    "Long input (s)": "Seconds to read about 3,000 tokens and answer a question about them.",
-    "Warmup (s)": "Seconds to load the model into memory.",
-    "Sanity": "Replies that answered the prompt, out of all runs.",
-    "Runs on": "Where the model is expected to run on this computer.",
-    "Settings": "ctx = context size, gpu = layers on the GPU, threads = CPU threads. default = Ollama decides.",
-    "In use": "Stored in the model, for every program: ctx = context size, gpu = layers on the GPU, threads = CPU "
-              "threads. What is not listed, Ollama decides.",
-    "Server settings": "Settings of the Ollama server during the run. They apply to every model.",
-    "Based on": "Measured by auto-tune, or estimated from the model's size and this computer.",
-    "Context used": "Estimated tokens this package adds to every request, before you type anything.",
-    "Left for the chat": "Context minus what Pi, your packages and skills use by themselves (estimate).",
-    "Context": "Tokens Pi may send to the model at once.",
-    "Context in use": "Tokens the model reads at most when a program doesn't ask for another number, as Pi doesn't.",
-    "CPU threads": "Stored in the model, for every program. auto = Ollama decides.",
-    "GPU layers": "Layers of the model on the GPU, stored in the model, for every program. auto = Ollama decides.",
-}
+def tip(widget, text: str):
+    """Explain a widget that has no text of its own in tips.CONTROLS. Returns the widget."""
+    widget.tip_text = text
+    return widget
+
+
+def tip_for(widget) -> str:
+    """The explanation of a button, checkbox, field or label, or ""."""
+    given = getattr(widget, "tip_text", "")
+    if given or not isinstance(widget, ttk.Button | ttk.Checkbutton):
+        return given
+    return tips.control(widget, str(widget.cget("text")))
+
+
+def _entered(event):
+    """The pointer is on a widget."""
+    text = tip_for(event.widget)
+    if text:
+        if not hasattr(event.widget, "tip_window"):
+            event.widget.tip_window = Tip(event.widget)
+        event.widget.tip_window.show(text)
 
 
 def text_box(parent, root, height=6, mono=False) -> tk.Text:
@@ -298,20 +304,26 @@ class Table(ttk.Frame):
     columns: (key, heading, width, anchor, stretch). Rows: {"id", "cells": {key: text},
     "sort": {key: raw value}, "tags"}. Missing sort values always go last.
     drop: columns to leave out, in this order, while the table is too narrow for all.
+    snug: columns as wide as their longest text; for these tables the last column takes the room that is left.
     on_tick: gives every row a checkbox showing row["on"], and is called with the id of a row
     when it is clicked, or chosen with Space. tick_box_only: only clicks on the checkbox itself count.
     A row with "on" None has no checkbox.
     on_tick_all: gives the heading a checkbox too, and is called with whether to tick all rows or none.
+    many: the table keeps ticks itself, for doing something with several rows. on_select is called when they change.
     """
 
     def __init__(self, parent, columns, px, height=6, on_select=None, drop=(), on_tick=None,
-                 tick_box_only=False, on_tick_all=None):
+                 tick_box_only=False, on_tick_all=None, snug=(), many=False):
         super().__init__(parent, style="Plain.TFrame")
         self.columns, self.rows, self.on_select = columns, [], on_select
+        self.many, self.picked = many, set()
+        if many:
+            on_tick, on_tick_all, tick_box_only = self._pick, self._pick_all, True
         self.sort_key, self.sort_desc = None, False
-        self.keys, self.drop, self.fitted = [c[0] for c in columns], drop, True
+        self.keys, self.drop = [c[0] for c in columns], drop
         self.widths = {c[0]: px(c[2]) for c in columns}
         self.indent = {}
+        self.snug, self.most, self.laid_out = snug, px(340), None
         self.tree = ttk.Treeview(self, columns=[c[0] for c in columns], show="headings",
                                  height=height, selectmode="browse")
         self.on_tick, self.tick_width = on_tick, px(38) if on_tick else 0
@@ -348,6 +360,7 @@ class Table(ttk.Frame):
         self.bar_width = ysb.winfo_reqwidth()
         self.xsb = xsb
         self.bind("<Configure>", lambda _e: self._fit())
+        self.pad = px(8)  # around the text of a cell
         self.tip = Tip(self.tree)
         self.tree.bind("<Motion>", self._explain)
 
@@ -360,10 +373,18 @@ class Table(ttk.Frame):
         if self.tree.identify_region(event.x, event.y) == "heading":
             column = self.tree.identify_column(event.x)
             key = self.tree.column(column, "id")
-            text = TIPS.get(next((c[1] for c in self.columns if c[0] == key), ""), "")
+            text = tips.heading(self, next((c[1] for c in self.columns if c[0] == key), ""))
             if column == "#0" and self.on_tick_all and self.ticks():
                 text = "Untick all" if all(self.ticks()) else "Tick all"
+        elif self.tree.identify_region(event.x, event.y) == "cell":
+            text = self._cut_off(self.tree.identify_row(event.y), self.tree.identify_column(event.x))
         self.tip.show(text)
+
+    def _cut_off(self, row_id, column) -> str:
+        """The whole text of a cell, if its column is too narrow for it."""
+        text = str(self.tree.set(row_id, column)).strip() if row_id else ""
+        room = self.tree.column(column, "width") - self.pad
+        return text if tkfont.nametofont("TkDefaultFont").measure(text) > room else ""
 
     def _fit(self):
         """Show the columns there is room for.
@@ -374,7 +395,9 @@ class Table(ttk.Frame):
         keys, room = list(self.keys), self.winfo_width() - self.bar_width - self.tick_width
         if room <= 1:
             return
-        for key in self.drop if self.fitted else ():
+        if self.snug:
+            self._measure()
+        for key in self.drop:
             if sum(self.widths[k] for k in keys) <= room:
                 break
             if key in keys:
@@ -383,12 +406,27 @@ class Table(ttk.Frame):
             self.tree.configure(displaycolumns=keys)
             for key in keys:
                 self.tree.column(key, width=self.widths[key])
+        layout = (room, keys, dict(self.widths))
+        if self.snug and layout != self.laid_out:  # otherwise keep widths that were dragged
+            self.laid_out = layout
+            for key in keys[:-1]:
+                self.tree.column(key, width=self.widths[key])
+            self.tree.column(keys[-1], width=max(self.widths[keys[-1]], room - sum(self.widths[k] for k in keys[:-1])))
         self._space_out(keys)
         if self.drop:
             if sum(self.widths[k] for k in keys) <= room:
                 self.xsb.grid_remove()
             else:
                 self.xsb.grid()
+
+    def _measure(self):
+        """Make the snug columns as wide as their longest text, or their heading with the sort arrow."""
+        measure = tkfont.nametofont("TkDefaultFont").measure
+        for before, (key, heading, *_) in zip([None, *self.columns], self.columns):
+            if key in self.snug:
+                gap = measure("    ") if before and before[3] == "e" else 0  # see _space_out
+                texts = [heading + "  ▼", *(str(row["cells"].get(key, "")) for row in self.rows)]
+                self.widths[key] = min(self.most, max(map(measure, texts)) + 2 * self.pad + gap)
 
     def _space_out(self, keys):
         """Left-aligned text right after a right-aligned number needs a gap."""
@@ -399,11 +437,6 @@ class Table(ttk.Frame):
             self._draw_headings()
             for row in self.rows:
                 self.tree.item(row["id"], values=self._values(row))
-
-    def fit(self, on: bool) -> None:
-        """Leave out columns that don't fit, or show all and scroll sideways."""
-        self.fitted = on
-        self._fit()
 
     @staticmethod
     def _auto(sb, first, last):
@@ -418,22 +451,52 @@ class Table(ttk.Frame):
         chosen = self.tree.selection()
         return chosen[0] if chosen else None
 
-    def show_columns(self, keys) -> None:
-        """Show only these columns, in this order."""
-        self.keys = list(keys)
-        self.tree.configure(displaycolumns=self.keys)
-        self._fit()
-        if self.sort_key not in keys:
-            self.sort_key = None
-
     def select(self, row_id: str) -> None:
         if self.tree.exists(row_id):
             self.tree.selection_set(row_id)
             self.tree.see(row_id)
 
+    # ---- ticks the table keeps itself (many) ----
+
+    def _mark(self) -> None:
+        for row in self.rows:
+            row["on"] = row["id"] in self.picked
+
+    def _pick(self, row_id: str) -> None:
+        if row_id:
+            self._set_picked(self.picked ^ {row_id})
+
+    def _pick_all(self, on: bool) -> None:
+        self._set_picked({row["id"] for row in self.rows} if on else set())
+
+    def _set_picked(self, picked: set) -> None:
+        self.picked = picked
+        self._mark()
+        for row in self.rows:
+            self.tree.item(row["id"], image=self._tick(row))
+        self._draw_headings()
+        if self.on_select:
+            self.on_select()
+
+    def ticked(self) -> list[str]:
+        return [row["id"] for row in self.rows if row["id"] in self.picked]
+
+    def chosen(self) -> list[str]:
+        """What a button is for: the ticked rows, or the selected one if none are ticked."""
+        return self.ticked() or [row_id for row_id in [self.selected()] if row_id]
+
+    def untick(self) -> None:
+        if self.picked:
+            self._set_picked(set())
+
     def set_rows(self, rows) -> None:
         self.rows = list(rows)
+        if self.many:
+            self.picked &= {row["id"] for row in self.rows}
+            self._mark()
         self._draw()
+        if self.snug:
+            self._fit()
 
     def update_cells(self, row_id: str, tags=None, **cells) -> None:
         for row in self.rows:
@@ -490,101 +553,3 @@ class Table(ttk.Frame):
             self.tree.see(choice)
         elif self.on_select:
             self.on_select()
-
-
-class SpeedChart(tk.Canvas):
-    """Speed over time: one model stands out, the others stay gray for context."""
-
-    def __init__(self, parent, root, px):
-        super().__init__(parent, background=CARD, highlightthickness=0, height=px(150))
-        self.root, self.px = root, px
-        self.benchmarks, self.series, self.focus_name = [], {}, None
-        self.points = []
-        self.bind("<Configure>", lambda _e: self.draw())
-        self.bind("<Motion>", self._hover)
-        self.bind("<Leave>", lambda _e: self.delete("tip"))
-
-    def show(self, benchmarks, series, focus_name) -> None:
-        """benchmarks: x labels, oldest first. series: {name: {benchmark index: (speed, details)}}."""
-        self.benchmarks, self.series, self.focus_name = benchmarks, series, focus_name
-        self.draw()
-
-    def draw(self) -> None:
-        px, small = self.px, self.root.fonts["small"]
-        self.delete("all")
-        self.points = []
-        width, height = self.winfo_width(), self.winfo_height()
-        speeds = [v[0] for runs in self.series.values() for v in runs.values()]
-        if not speeds:
-            self.create_text(px(4), px(4), anchor="nw", fill=MUTED, font="TkDefaultFont",
-                             text="No speeds to show yet. Run a benchmark first.")
-            return
-        left, right, top, bottom = px(44), width - px(110), px(30), height - px(26)
-        if right - left < px(80) or bottom - top < px(30):
-            return
-        rough = max(speeds) / 4
-        magnitude = 10 ** len(str(int(rough))) / 10 if rough >= 1 else 0.1
-        step = next(m * magnitude for m in (1, 2, 5, 10) if m * magnitude * 4 >= max(speeds))
-        peak = next(n * step for n in range(1, 6) if n * step >= max(speeds))
-
-        def x(i):
-            return left + (right - left) * (i / (len(self.benchmarks) - 1)
-                                            if len(self.benchmarks) > 1 else 0.5)
-
-        def y(speed):
-            return bottom - (bottom - top) * speed / peak
-
-        title = f"{self.focus_name}: tok/s in each benchmark"
-        if len(self.series) > 1:
-            title += "   (other models in gray)"
-        self.create_text(px(4), px(2), anchor="nw", text=title, fill=TEXT, font="TkDefaultFont")
-        tick = 0.0
-        while tick <= peak + step / 100:
-            self.create_line(left, y(tick), right, y(tick), fill=LINE)
-            self.create_text(left - px(8), y(tick), anchor="e", text=f"{tick:g}", fill=MUTED,
-                             font=small)
-            tick += step
-        every = max(1, -(-len(self.benchmarks) * px(105) // max(1, int(right - left + px(105)))))
-        for i, label in enumerate(self.benchmarks):
-            if (len(self.benchmarks) - 1 - i) % every == 0:
-                self.create_text(x(i), bottom + px(8), anchor="n", text=label, fill=MUTED,
-                                 font=small)
-        others = [n for n in self.series if n != self.focus_name]
-        for name in [*others, self.focus_name]:  # the chosen model is drawn on top
-            runs = sorted((self.series.get(name) or {}).items())
-            chosen = name == self.focus_name
-            color, r = (ACCENT, px(4)) if chosen else ("#4a586a", px(2))
-            coords = [c for i, (speed, _) in runs for c in (x(i), y(speed))]
-            if len(coords) > 2:
-                self.create_line(*coords, fill=color, width=px(2) if chosen else px(1))
-            for i, (speed, details) in runs:
-                self.create_oval(x(i) - r, y(speed) - r, x(i) + r, y(speed) + r, fill=color,
-                                 outline=CARD, width=px(2) if chosen else 1)
-                self.points.append((x(i), y(speed), name, i, speed, details))
-            if chosen and runs:
-                i, (speed, _) = runs[-1]
-                self.create_text(x(i) + px(10), y(speed), anchor="w", fill=TEXT, font=small,
-                                 text=f"{speed:.1f} tok/s")
-
-    def _hover(self, event) -> None:
-        px = self.px
-        self.delete("tip")
-        near = min(self.points, default=None, key=lambda p: (p[0] - event.x) ** 2
-                   + (p[1] - event.y) ** 2)
-        if not near or (near[0] - event.x) ** 2 + (near[1] - event.y) ** 2 > px(24) ** 2:
-            return
-        cx, cy, name, i, speed, details = near
-        r = px(6)
-        self.create_oval(cx - r, cy - r, cx + r, cy + r, outline=TEXT, width=px(1), tags="tip")
-        text = self.create_text(cx + px(16), cy, anchor="nw", fill=TEXT, tags="tip",
-                                font=self.root.fonts["small"],
-                                text=f"{name}\n{speed:.1f} tok/s, {self.benchmarks[i]}\n{details}")
-        x1, y1, x2, y2 = self.bbox(text)
-        dx = -(x2 - x1) - px(32) if x2 + px(10) > self.winfo_width() else 0
-        dy = min(0, self.winfo_height() - px(10) - y2)
-        self.move(text, dx, dy)
-        x1, y1, x2, y2 = self.bbox(text)
-        pad = px(6)
-        box = self.create_rectangle(x1 - pad, y1 - pad, x2 + pad, y2 + pad, fill=CARD2,
-                                    outline=LINE, tags="tip")
-        self.tag_raise(text, box)

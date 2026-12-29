@@ -12,12 +12,12 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import NamedTuple
 
-from .metrics import aggregate_model, gpu_percent
+from .metrics import gpu_percent
 from .ollama_client import (
     block_count, Cancelled, context_of, create_model, DRAFT, draft_of, generate, layers_of, let_ollama_decide, loaded_models, ModelInfo,
     OllamaError, show_model, used_by_others)
 from .questions import log_lines
-from .runner import run_model
+from .runner import time_model
 from .uses import ranking, USES
 
 # key, label, minimum, maximum, explanation
@@ -44,8 +44,6 @@ has the model, Pi gets the same context. "Undo" puts back what was there before.
 The reason for each value is next to its field; "Why these settings?" also shows the tests behind it.
 Recommendations start as estimates from your hardware. "Auto-tune" finds the fastest
 settings by trying them, and its result then becomes the recommendation.
-To check they really help: run a benchmark with "With the settings in use" ticked, then without it,
-which leaves threads and GPU layers to Ollama, and compare the two runs on the Results page.
 
 AS A SEPARATE MODEL
 "Save as Ollama model" creates a copy with the settings built in, usable from any program.
@@ -222,51 +220,26 @@ def describe(options: dict | None) -> str:
     return " ".join(f"{names[k]}={options[k]}" for k in names if (options or {}).get(k) is not None) or "default"
 
 
-def describe_server(settings: dict | None) -> str:
-    """Short form of the Ollama server settings saved with a benchmark."""
-    if settings is None:
-        return "not recorded"
-    names = {"OLLAMA_FLASH_ATTENTION": "flash", "OLLAMA_KV_CACHE_TYPE": "kv",
-             "OLLAMA_CONTEXT_LENGTH": "ctx", "OLLAMA_NUM_PARALLEL": "parallel",
-             "OLLAMA_MAX_LOADED_MODELS": "max models", "OLLAMA_KEEP_ALIVE": "keep"}
-    return " ".join(f"{names[k]}={settings[k]}" for k in names if k in settings) or "default"
+def _memory_failures(full: dict[str, list[dict]]) -> list[tuple]:
+    """(when, model, settings used) for each saved test with a full context that ran out of memory."""
+    return [(r["when"], name, r["options"]) for name, results in full.items() for r in results
+            if "out of memory" in (r["error"] or "").lower()]
 
 
-def _memory_failures(out_dir: str, current: list[dict] | None = None) -> list[tuple]:
-    """(when, model, settings used) each time a model ran out of GPU memory.
-
-    Looks at saved benchmarks plus `current`, the results of a benchmark not yet saved.
-    """
-    found = []
-    benchmarks = [(_now(), current or [])]
-    for path in glob.glob(os.path.join(glob.escape(out_dir), "*", "results.json")):
-        try:
-            with open(path, encoding="utf-8") as f:
-                benchmarks.append((os.path.basename(os.path.dirname(path)), json.load(f)["models"]))
-        except (OSError, ValueError, KeyError, TypeError):
-            continue
-    for when, models in benchmarks:
-        try:
-            for m in models:
-                errors = [m.get("error")] + [p.get("error") for p in m.get("prompts") or []]
-                if any("out of memory" in (e or "").lower() for e in errors):
-                    found.append((when, m["model"], m.get("tuning") or {}))
-        except (KeyError, TypeError, AttributeError):
-            continue
-    return found
-
-
-def find_oom(failures: list[tuple]) -> dict[str, set]:
+def find_oom(failures: list[tuple], needs: dict[str, int]) -> dict[str, set]:
     """Models that ran out of GPU memory, and how.
 
-    Each set holds "auto" (Ollama chose the GPU layers) and/or the context sizes
-    that failed with GPU layers set by hand (0 = context left at the default).
+    Each set holds "auto" (Ollama chose the GPU layers) and/or the context sizes that failed with GPU layers set by
+    hand (0 = context not known). `needs`: the context each model needs. If Ollama chose the layers, failing with more
+    than that says nothing about the needed size.
     """
     found: dict[str, set] = {}
     for _when, name, used in failures:
-        layers = used.get("num_gpu")
-        if layers != 0:
-            found.setdefault(name, set()).add("auto" if layers is None else used.get("num_ctx", 0))
+        layers, size = used.get("num_gpu"), used.get("num_ctx", 0)
+        if layers is None and size <= needs.get(name, 8192):
+            found.setdefault(name, set()).add("auto")
+        elif layers:
+            found.setdefault(name, set()).add(size)
     return found
 
 
@@ -301,7 +274,7 @@ def recommend(name: str, size_bytes: int, context_length: int | None,
     options = {"num_ctx": min(need or 8192, limit), "num_thread": threads}
     if "auto" in failed:
         options["num_gpu"] = 0
-        return options, ("Ran out of GPU memory in an earlier benchmark. CPU only should load, but "
+        return options, ("Ran out of GPU memory in an earlier test. CPU only should load, but "
                          "slowly; a smaller model is a better choice.")
     if not vram:
         return options, "Runs on the CPU. Leaves two main cores free, which is often fastest."
@@ -320,7 +293,7 @@ class Recommendation(NamedTuple):
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")  # like benchmark folders
+    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
 
 def hints(shown: dict | None, hw: Hardware | None, context_length: int | None = None) -> dict[str, str]:
@@ -448,16 +421,16 @@ def _outdated(name: str, m: dict, size_bytes: int, hw: Hardware, failures: list[
     return ""
 
 
-def recommend_all(models: list[tuple], hw: Hardware, out_dir: str, measured: dict[str, dict],
-                  current: list[dict] | None = None, needs: dict[str, tuple] | None = None,
-                  drafts: dict[str, int] | None = None) -> dict[str, Recommendation]:
+def recommend_all(models: list[tuple], hw: Hardware, measured: dict[str, dict], full: dict[str, list[dict]] | None = None,
+                  needs: dict[str, tuple] | None = None, drafts: dict[str, int] | None = None) -> dict[str, Recommendation]:
     """Recommendations for (name, size, context length) models: measured, or else estimated.
 
+    `full`: model name -> saved tests with a full context. Settings that ran out of memory there don't count any more.
     `needs`: model name -> (context it needs, its use). Without it, what the last auto-tune was asked for counts.
     `drafts`: model name -> draft tokens stored in it, for models that have them. An estimate keeps those.
     """
-    failures = _memory_failures(out_dir, current)
-    oom, found = find_oom(failures), {}
+    failures = _memory_failures(full or {})
+    oom, found = find_oom(failures, {name: need[0] for name, need in (needs or {}).items() if need[0]}), {}
     for name, size_bytes, context_length in models:
         note, m = "", measured.get(name)
         need, use = (needs or {}).get(name, (None, None))
@@ -532,7 +505,6 @@ def create_tuned_model(host: str, source: str, new_name: str, options: dict) -> 
 
 # ---- auto-tune: find the fastest settings for one model by trying them ----
 
-TRIAL_PROMPTS = {"medium", "code"}  # long enough replies to time reliably
 TRIAL_RUNS = 2
 CLOSE = 0.97  # within 3% counts as equally fast
 RIVAL = 0.90  # tests at least this good compared with the best are close enough to do again
@@ -704,9 +676,8 @@ def autotune(host: str, model: ModelInfo, hw: Hardware, context: int, current: d
 
     def measure(options: dict) -> dict:
         before = in_memory()
-        result = run_model(host, model, runs=TRIAL_RUNS, timeout=timeout, prompt_filter=TRIAL_PROMPTS,
-                           tuning=options, should_stop=should_stop)
-        error = result["error"] or next((p["error"] for p in result["prompts"] if p["error"]), None)
+        result = time_model(host, model, options, TRIAL_RUNS, timeout, should_stop)
+        error = result["error"]
         reading = None
         if not error and options.get("num_ctx", 0) >= READ_CONTEXT:
             try:
@@ -720,7 +691,7 @@ def autotune(host: str, model: ModelInfo, hw: Hardware, context: int, current: d
             raise OllamaError("Another program used Ollama during the test, so the speeds can't be trusted. Close it, "
                               "or wait until it is done, and start again.")
         return {"options": options, "error": error, "read_speed": reading, "runs": 1,
-                "speed": None if error else aggregate_model(result)["overall_median_tokens_per_sec"],
+                "speed": None if error else result["speed"],
                 "gpu_percent": gpu_percent(result["memory"])}
 
     def finalists() -> list[dict]:

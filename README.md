@@ -5,7 +5,7 @@ computers without internet. It manages the Pi coding agent too.
 
 ## Requirements
 - Python 3.10+ with tkinter (nothing else). Without it, the launch scripts install the copy in the
-  offline folder, if there is one (see [Offline computers](#offline-computers))
+  download folder, if there is one (see [Offline computers](#offline-computers))
 - Ollama (default `http://localhost:11434`). The app can install it: **Models** > "Programs"
 
 ## Quick start
@@ -25,58 +25,20 @@ To start the app, double-click `launch.bat` on Windows or run
   model it shows the context, CPU threads and GPU layers that programs really get from Ollama, and whether auto-tune
   found those to be the fastest. **Apply fastest** uses the best ones measured for the same context. The line at the top names the most useful thing to do next. Free memory and
   loaded models are looked up every 10 seconds while you use the page.
-- **Tests** - two pages, Benchmarks and Results:
-  - **Benchmarks** - tick the models and prompts to test, then Run benchmark. Shows progress, a
-    time estimate from earlier runs and an optional log. Stop ends a benchmark early and saves the
-    models that finished. Your choices are remembered for next time.
-  - **Results** - every run from every saved benchmark in one sortable table, with the
-    settings used and the change since the model's previous comparable run. Pick a
-    model to compare only its runs, or a benchmark to see its leaderboard. Point at a heading
-    to see what it means, and select a row for everything about that run. In a small window some columns
-    are left out; **Show all columns** shows them. Buttons above the
-    details copy them, open the data folder or delete the benchmark. Cards at the top name the best model for quick
-    chat, coding, best answers and long documents; click one to see its runs. "Speed over time" charts a model
-    across benchmarks, and "Edit note" labels a benchmark with what you changed. In the Change
-    column, ≈ means the difference is within normal variation and may be chance.
-- **Tuning** - settings per model with recommendations, and
-  Ollama's server settings (see [Tuning](#tuning)). Auto-tune shows the tests it
+- **Tuning** - says how many models are tuned and which are not; settings per model with recommendations, and
+  Ollama's server settings (see [Tuning](#tuning)). **Test full context** and **Find max context** show how much context
+  really works. Auto-tune shows the tests it
   plans for a model, usually about 10, and offers to save the fastest settings. Its result also becomes the
   recommendation for that model.
 - **Models** - models recommended for this computer's GPU and memory, with the speed to
   expect; install or remove models; install or update Ollama, Python and Node.js; and save copies for computers without internet (see
   [Offline computers](#offline-computers)).
-  Every list of models shows what each is **Good for** (from the app's own list of 50; "—"
-  for others) and what it **Can do** besides text: tools, images, audio, thinking.
+  Every list of models shows what each is **Good for** (from the app's own list of 50, where copies count as the
+  model they were made from; "—" for others) and what it **Can do** besides text: tools, images, audio, thinking.
 - **Pi** - manage the [Pi coding agent](https://pi.dev) on this computer (see [Pi](#pi)).
 
-Shortcuts: F11 makes the window fill the screen, also for the big test windows. F5 refreshes the model list, Ctrl+Enter starts a benchmark, Space ticks a model. The checkbox in the heading of a list ticks or unticks all its rows.
-
-**CLI:**
-```
-python -m model_testing --verbose
-```
-
-## Options
-- `--host URL` — Ollama host (default `http://localhost:11434`)
-- `--runs N` — measured runs per prompt per model (default 3)
-- `--timeout SEC` — per-request timeout (default 180)
-- `--prompts short,medium,code|all` — subset of the prompt suite
-- `--out DIR` — results directory (default `results/`)
-- `--exclude name1,name2` — skip models
-- `--stop-on-error` — abort at first model error (default: continue)
-- `--tuning saved|recommended|none` — per-model settings to use (default `saved`,
-  i.e. those stored in each model; `none` leaves threads and GPU layers to Ollama)
-- `--smartness` — also ask the 27 smartness questions
-- `--skip-long` — skip the long-input test
-- `--note TEXT` — label saved with the benchmark
-- `--verbose` — print per-run progress
-
-## Output
-`results/<timestamp>/` containing:
-- `results.json` — full machine-readable data, including the Ollama server settings
-  in use when Ollama runs on this computer, and your note
-Everything in it is shown on the **Results** page. Older versions also wrote a `report.html`; it is no
-longer used, and is deleted together with its benchmark.
+Shortcuts: F11 makes the window fill the screen, also for the big test windows. F5 refreshes the model list, Space ticks a model. The checkbox in the heading of a list ticks or unticks all its rows.
+Rest the pointer on a button, field or heading to see what it does, or on text that is cut off in a list to read all of it.
 
 ## Tuning
 The app's **Tuning** page sets context size (`num_ctx`), GPU layers (`num_gpu`) and
@@ -90,7 +52,7 @@ little room, a window first shows what would change; models that would get too s
 **Undo**, on the Tuning and Home pages, puts back what a model and Pi had before the last change, step by step. It isn't
 offered once something else has changed the model, or it was installed again. Changes are kept in `applied.json` (not
 committed). Ollama can't forget a stored context, so a model that had none keeps the size it got from Ollama's default.
-Earlier versions kept settings for benchmarks only in `tuning.json`; that file is no longer used.
+Earlier versions also had benchmarks, saved in the `results/` folder, and kept settings for those in `tuning.json`. Neither is used any more.
 
 Next to each field the app says what it does, what leaving it blank means (Ollama decides, which is not 0), and why the
 recommended value is what it is. Every reason says how sure it is:
@@ -152,18 +114,21 @@ winner's whole context is filled; if that fails, it is dropped and the next best
 each test shows whether it is waiting, running, done or skipped, and why it was skipped. The one that takes the least time for a typical turn, with at least the context
 you need, wins; within 3% counts as equal, and then more context wins. If another program uses Ollama meanwhile, auto-tune stops and says so, because the speeds would be wrong. Results from older versions have no reading speed, so those are compared by writing speed only. If you untick tests, their earlier results still count.
 
-**Auto-tune several…** does this for all the models you tick, one after another; those without a usable
+**Auto-tune several…** (called **Tune the rest…** while some models need it) does this for all the models you tick, one after another; those without a usable
 result for the context they need start ticked. Select a model to see and change its use, context and tests, or tick the box to change them for all ticked models at once. Each result is kept as soon as its model is done, so you can skip a model or stop at any time.
 At the end, one button applies the best settings to all of them.
 
+**Delete tuning results…** deletes the measurements of the models you tick: auto-tune, full context and thinking tests. The settings
+stored in the models stay, but recommendations are estimates again until the next auto-tune.
+
 **Test full context…** checks whether a model really copes with the context you gave it. It fills about 95% of it with text,
-then asks for facts hidden at the beginning, middle and end. Benchmarks and auto-tune use short texts, so they don't show
+then asks for facts hidden at the beginning, middle and end. The speed tests of auto-tune use short texts, so they don't show
 this. Test the settings in use, or any size. The result says whether it ran out of memory,
 missed facts, was slow to read, or left hardly any memory free. "Passed" means it worked at that moment: with more programs
 open there is less memory. Results are kept in `fullcontext.json` (not committed) and shown on the Tuning page.
 
 **Find max context…** does the same test for one model with a range of context sizes, smallest first, and says which is the
-largest that passed. It skips larger sizes once one fails. Both tests are on the **Benchmarks** page and share
+largest that passed. It skips larger sizes once one fails. Both tests are on the **Tuning** page and share
 their saved results, so sizes tested earlier are listed again.
 
 How much context? The smallest that fits your work, with some room to spare. More takes memory, can push part of the
@@ -172,16 +137,17 @@ model off the GPU, and does not make answers better by itself.
 ## Offline computers
 To use a model on a computer without internet:
 
-1. With internet: open **Models**, pick a model and press **Download to folder**. The
+1. With internet: open **Models**, pick a model and press **Download**. The
    default folder is `offline_models/` in this project; "Change folder…" on the
-   "Offline folder" tab picks another, such as a USB drive. Ollama isn't needed here.
+   "Downloaded" tab picks another, such as a USB drive. Ollama isn't needed here.
+   To get several, tick them: **Download** and **Install** then do all of them, one after another.
 2. For a new computer, open **Models** > "Programs", choose its type and press **Download all**: Ollama,
    Python, Node.js and Pi, 1.9 to 2.9 GB for Linux and Windows.
-3. Copy this app and the whole offline folder to the other computer, side by side.
+3. Copy this app and the whole download folder to the other computer, side by side.
 4. There, start the app with `launch.bat` or `launch.sh`. If there is no Python, it installs the copy from
    the folder for your account.
-5. Open **Models** > "Offline folder" and choose the folder. Under "Programs", press **Install from folder**
-   for Ollama (and Pi, which brings its own Node.js), then do the same for each model under "Offline folder".
+5. Open **Models** > "Downloaded" and choose the folder. Under "Programs", press **Install downloaded**
+   for Ollama (and Pi, which brings its own Node.js), then do the same for each model under "Downloaded".
 
 **Delete…** removes a copy from the folder. Files that another saved model also uses are kept,
 and models installed in Ollama are not touched.
@@ -200,7 +166,7 @@ one, such as Bonsai 2 (USA, made from Qwen). These show both countries.
 
 ## Installing Ollama, Python, Node.js and Pi
 **Models** > "Programs" shows the installed and newest version of each. **Install** or **Update** downloads
-it into the offline folder, checks it and installs it. Everything goes in your own account, so no
+it into the download folder, checks it and installs it. Everything goes in your own account, so no
 admin rights are needed:
 
 | | Windows | Linux | Mac |
@@ -219,20 +185,28 @@ admin rights are needed:
 - On Windows, the checkbox below the list sets your user variable `NODE_TLS_REJECT_UNAUTHORIZED` to `0`, for
   networks that replace certificates with their own. It also works for a Node.js you installed yourself. All
   Node.js programs, including Pi and npm, then accept any certificate, so a fake server is not noticed.
-  Unticking it sets `1`, the normal check. Installing Node.js here, or Pi from the offline folder, ticks it
+  Unticking it sets `1`, the normal check. Installing Node.js here, or Pi from the download folder, ticks it
   unless the variable already has a value.
 - On Linux, Ollama needs `zstd` or Python 3.14 to unpack, and runs while you are logged in. GPU drivers
   are not installed.
 
+## Several at once
+The lists on the **Models** and **Pi** pages have checkboxes; the one in the heading ticks all or none. While rows are
+ticked, the buttons show how many they are for, such as **Install 3**, and leave out ones they can't be used on.
+Without ticks, they are for the selected row. If one fails, the others still go on, and the ticks stay so you can try again.
+
 ## Pi
 The **Pi** page works on the Pi installation in `~/.pi/agent` (or `PI_CODING_AGENT_DIR`):
+
+The top shows the default model, which new Pi sessions start with; the lists mark it with ★. **Open models.json** there
+opens Pi's list of servers and models.
 
 - **Models** > "Ollama" - add installed Ollama models to Pi's `models.json`, change their context size, remove
   them, or choose the one Pi starts with. "Add to Pi" is also on **Models** > "Installed" of the app.
 - **Models** > "Other servers" - add, change or remove other servers in `models.json`, such as llama.cpp,
   LM Studio, vLLM or one that needs a token: address, kind of API, token and models. "Get list from server"
   fills in the models and context sizes. The token can be saved in the file, or stay in an environment
-  variable that Pi reads. These servers are only for Pi; benchmarks still use Ollama.
+  variable that Pi reads. These servers are only for Pi; the rest of the app still uses Ollama.
 - **Packages** - "Installed" updates and removes them, "Find new" searches npm and starts with the most used
   ones. Packages run with full access to your computer, so only install ones you trust.
 - **Skills** - "Find new" searches [skills.sh](https://skills.sh) or lists every skill in a GitHub
@@ -241,15 +215,15 @@ The **Pi** page works on the Pi installation in `~/.pi/agent` (or `PI_CODING_AGE
   install ones you trust.
 - **Update Pi** appears when there is a newer version. The page asks npm for the newest versions of Pi and your
   packages once each time the app runs; "Check for updates" asks again. If Pi is missing, the page
-  offers **Install Pi**, which uses the copy in the offline folder or else downloads one, and **Download for
-  later**. Both are also under **Models** > "Programs", for any kind of computer.
-- **Offline folder** - save Pi, packages and skills for a computer without internet, and install them there.
+  offers **Install Pi**, which uses the downloaded copy or else downloads one, and
+  **Download**. Both are also under **Models** > "Programs", for any kind of computer.
+- **Downloaded** - download Pi, packages and skills for a computer without internet, and install them there.
   It is the same folder as for Ollama models, so there is one folder to copy:
-  1. With internet: choose the other computer's type under "Save for", then **Save Pi**,
-     **Save my packages** and **Save my skills**. "Save to folder" on the other lists saves a single
-     one. Saving packages needs npm.
+  1. With internet: choose the other computer's type under "For", then **Download Pi**,
+     **Download my packages** and **Download my skills**. "Download" on the other lists saves the selected
+     or ticked ones. Downloading packages needs npm.
   2. Copy the folder and this app to the other computer.
-  3. There: **Pi** > "Offline folder" > **Change folder…**, then **Install all**.
+  3. There: **Pi** > "Downloaded" > **Change folder…**, then **Install all**.
 
   Saving Pi includes Node.js and the search tools Pi downloads by itself, so the other computer only
   needs Python for this app. Only npm packages can be saved, not ones from git. Skills work on
@@ -288,27 +262,12 @@ for the chat, or else the smallest common size that does. Saving changes three t
 The page warns when Ollama reads less than Pi may send, or when Pi's own instructions already fill a model's context.
 
 ## Release date and country
-Ollama provides neither. Known release dates are listed in
-`model_testing/model_facts.py`; others come from the model's Hugging Face page
-(needs internet) and are marked `~` as approximate. Country is where the original
-model's developer is based, from the same file. Unknown values show "—".
+Ollama provides neither. Release dates in the list of recommended models come from `model_testing/model_facts.py`; `~` means
+approximate. Country is where the original model's developer is based, from the same file. Unknown values show "—".
 
-## What it measures
-Per run: total latency, time-to-first-token, load duration, generation
-tokens/sec, prompt-eval tokens/sec, and a sanity check that the reply answers the
-prompt (names Paris, mentions the passage, or is valid Python defining the function).
-Results are aggregated as median per prompt, then averaged per model. ± is how far
-repeated runs lie from the middle.
-
-Per model, once: how much of it was on the GPU, and unless turned off a long-input
-test (read about 3,000 tokens and find a code in them; needs a 4,096-token context).
-The long-input test does not count towards tok/s.
-
-**Smartness** (optional) is 27 questions on reasoning, coding, following instructions
-and summarizing, each asked once and checked by rules. One question is worth about 4%,
-so small differences mean little. Model output is never executed. Scores from before
-this set existed are marked "old" and are not compared with new ones. When changing
-questions or scoring, raise `TEST_VERSION` in `model_testing/questions.py`.
+## What auto-tune measures
+Writing speed: two prompts, a summary and a small function, twice each; the middle run of each prompt, averaged. Reading speed:
+about 1,500 tokens of new text. Loading the model doesn't count. Also how much of the model was on the GPU.
 
 ## Tests
 ```

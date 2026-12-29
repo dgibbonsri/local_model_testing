@@ -45,7 +45,7 @@ def choices(use: str, hw: tuning.Hardware, installed: list, context: int, hide_c
     listed = {full_name(c.name).lower() for c in found}
     for m in installed:  # models the user has that are not in the list of the app, or are slow here
         if m.name.lower() not in listed and not (use == "pi" and m.capabilities and "tools" not in m.capabilities):
-            found.append(Choice(m.name, m.size_bytes / 1e9, catalog.good_for(m.name), tuning.fit_label(m.size_bytes, hw),
+            found.append(Choice(m.name, m.size_bytes / 1e9, catalog.good_for(m.name, installed), tuning.fit_label(m.size_bytes, hw),
                                 True, False, ""))
     return found
 

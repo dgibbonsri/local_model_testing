@@ -17,7 +17,7 @@ class OllamaError(Exception):
 
 
 class Cancelled(Exception):
-    """The user stopped the benchmark."""
+    """The user stopped the test."""
 
 
 @dataclass
@@ -56,12 +56,6 @@ class GenerateResult:
     def prompt_eval_tokens_per_sec(self) -> float | None:
         if self.prompt_eval_duration_ms > 0 and self.prompt_eval_count > 0:
             return round(self.prompt_eval_count / (self.prompt_eval_duration_ms / 1000.0), 2)
-        return None
-
-    @property
-    def total_tokens_per_sec(self) -> float | None:
-        if self.total_duration_ms > 0 and self.eval_count > 0:
-            return round(self.eval_count / (self.total_duration_ms / 1000.0), 2)
         return None
 
 

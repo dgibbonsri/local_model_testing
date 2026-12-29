@@ -1,20 +1,14 @@
 """Facts Ollama does not report: release dates, who made a model, and in which country.
 
-Its `modified_at` is only the local download date. Announced dates are listed below; for any
-other model the creation date of the Hugging Face repo named in the model's own metadata is
-used. That can be days or weeks off, so it is prefixed with "~".
+Its `modified_at` is only the local download date. Announced dates are listed below. "~" marks the creation date of
+the model's Hugging Face page, which can be days or weeks off.
 
 Developers are matched on the model name. Community fine-tunes are attributed to the
 developer of the original model.
 """
 from __future__ import annotations
 
-import json
 import re
-import urllib.parse
-from concurrent.futures import ThreadPoolExecutor
-
-from .ollama_client import _request_json
 
 # ---- developer and country ----
 
@@ -148,40 +142,7 @@ KNOWN = {
     ("gemma3", "1b"): "2025-03-12",
 }
 
-_HF_REPO = re.compile(r"^https://huggingface\.co/([\w.-]+/[\w.-]+)")
-
 
 def known_release_date(name: str) -> str | None:
     base, _, tag = name.lower().partition(":")
     return KNOWN.get((base, tag.split("-")[0]))
-
-
-def _lookup(host: str, name: str, timeout: float) -> str | None:
-    known = known_release_date(name)
-    if known:
-        return known
-    try:
-        body, _ = _request_json("POST", f"{host}/api/show", {"model": name}, timeout)
-        info = json.loads(body).get("model_info") or {}
-        # The license link points at the model itself; base_model may be its parent.
-        for key in ("general.license.link", "general.base_model.0.repo_url"):
-            match = _HF_REPO.match(str(info.get(key) or ""))
-            if match:
-                repo = urllib.parse.quote(match.group(1))
-                body, _ = _request_json("GET", f"https://huggingface.co/api/models/{repo}",
-                                        timeout=timeout)
-                created = json.loads(body).get("createdAt")
-                if created:
-                    return "~" + created[:10]
-    except Exception:  # offline, gated repo, etc. - never fail a report over this
-        pass
-    return None
-
-
-def add_release_dates(results: list[dict], host: str, timeout: float = 5.0) -> None:
-    """Set result["release_date"] on every model result that lacks one."""
-    todo = [r for r in results if not r.get("release_date")]
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        dates = pool.map(lambda r: _lookup(host, r["model"], timeout), todo)
-        for result, date in zip(todo, dates):
-            result["release_date"] = date

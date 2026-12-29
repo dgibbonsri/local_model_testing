@@ -9,11 +9,8 @@ from datetime import datetime
 
 from . import tuning
 from .ollama_client import generate, let_ollama_decide, ModelInfo, OllamaError
-from .questions import SMARTNESS_TESTS
-from .runner import _answer
+from .questions import answer_of, QUESTIONS
 
-QUESTIONS = [t for t in SMARTNESS_TESTS if t["category"] == "reasoning"
-             or t["id"] in ("python_sum", "python_slice", "recursion")]
 MOST = 3000   # tokens for thinking and answer together
 NEAR = 1      # as many wrong answers more than the best still count as equal: a matter of luck
 
@@ -60,7 +57,7 @@ def compare(host: str, model: ModelInfo, options: dict | None, values: list, on_
                 row["asked"] += 1
                 continue
             worked = True
-            passed, reason = test["check"](_answer(reply.text))
+            passed, reason = test["check"](answer_of(reply.text))
             row["asked"] += 1
             row["right"] += passed
             row["cut"] += reply.done_reason == "length"

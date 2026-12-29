@@ -23,8 +23,8 @@ class ModelStatus(unittest.TestCase):
 
     def test_settings_in_use_are_compared_with_what_was_measured(self):
         for used, text, speed in (
-                ({"num_ctx": 8192, "num_thread": 10}, "✓ Optimised", 15.0),
-                ({"num_ctx": 8192, "num_thread": 8}, "✓ Optimised", 14.8),  # as good as equal
+                ({"num_ctx": 8192, "num_thread": 10}, "✓ Tuned", 15.0),
+                ({"num_ctx": 8192, "num_thread": 8}, "✓ Tuned", 14.8),  # as good as equal
                 ({"num_ctx": 8192}, "Can be faster", 10.0),
                 ({"num_ctx": 8192, "num_thread": 4}, "Not the tuned settings", None),
                 ({"num_ctx": 8192, "num_gpu": 9}, "Failed when tested", None),
@@ -37,7 +37,7 @@ class ModelStatus(unittest.TestCase):
     def test_reading_counts_for_the_use(self):
         trials = [{**trial(20.0, num_ctx=8192, num_thread=8), "read_speed": 100.0},
                   {**trial(18.0, num_ctx=8192, num_thread=10), "read_speed": 400.0}]
-        for use, text in ((None, "✓ Optimised"), ("pi", "Can be faster")):
+        for use, text in ((None, "✓ Tuned"), ("pi", "Can be faster")):
             self.assertEqual(home.model_status(trials[0]["options"], {"trials": trials}, True, use, 8192).text, text)
         self.assertEqual(home.fastest(trials[0]["options"], {"trials": trials}, True, "pi"), trials[1]["options"])
         self.assertEqual(home.model_status(trials[0]["options"], {"trials": trials}, True, "pi", 24576).text,
@@ -61,6 +61,19 @@ class ModelStatus(unittest.TestCase):
         self.assertEqual(stored_settings(shown), {"num_ctx": 8192})
         shown = {"parameters": "num_thread 8", "serving_context_length": 4096}
         self.assertEqual(stored_settings(shown), {"num_ctx": 4096, "num_thread": 8})
+
+
+class Tuned(unittest.TestCase):
+    def test_needs_tuning(self):
+        for counts, need, wanted in ((True, 8192, False), (True, None, False), (True, 16384, True), (False, 8192, True)):
+            self.assertEqual(home.needs_tuning(counts, MEASURED, need), wanted, (counts, need))
+        self.assertTrue(home.needs_tuning(False, None, 8192))
+
+    def test_line(self):
+        good, bad, unknown = (home.Status("", tag, "") for tag in ("best", "warn", "muted"))
+        for statuses, text in (([good, bad, good], "2 of 3 models are tuned"), ([good, good], "All models are tuned"),
+                               ([good, unknown], ""), ([], ""), ([bad], "Your model is not tuned")):
+            self.assertEqual(home.tuned_line(statuses), text)
 
 
 class Apps(unittest.TestCase):

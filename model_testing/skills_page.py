@@ -24,26 +24,27 @@ class SkillLists:
         self.skill_open_btn = button("skills", "Open folder", self.open_skill_folder)
         self.skill_update_btn = button("skills", "Update", self.update_skill)
         self.skill_update_all_btn = button("skills", "Update all", lambda: self.update_skill(every=True))
-        self.skill_save_btn = button("skills", "Save to folder", self.save_skill)
+        self.skill_save_btn = button("skills", "Download", self.save_skill)
         self.skill_remove_btn = button("skills", "Remove…", self.remove_skill, "Danger.TButton")
         self.skill_words = tk.StringVar()
         entry = ttk.Entry(self.buttons["find_skills"], textvariable=self.skill_words, width=30)
         entry.pack(side="left", padx=(0, px(5)))
         entry.bind("<Return>", lambda _e: self.search_skills())
+        ui.tip(entry, "Words to search for, or a GitHub repository, for example owner/name.")
         self.skill_search_btn = button("find_skills", "Search", self.search_skills)
         self.found_page_btn = button("find_skills", "Web page", self.open_skill)
-        self.found_save_btn = button("find_skills", "Save to folder", self.save_skill)
+        self.found_save_btn = button("find_skills", "Download", self.save_skill)
         self.found_install_btn = button("find_skills", "Install", self.install_skill, "Accent.TButton")
         return {
             "skills": ui.Table(lists, [
                 ("name", "Skill", 200, "w", False), ("source", "From", 230, "w", False),
                 ("status", "Status", 170, "w", False), ("about", "What it does", 300, "w", True)],
-                px, height=8, on_select=self._draw_buttons),
+                px, height=8, on_select=self._draw_buttons, many=True),
             "find_skills": ui.Table(lists, [
                 ("name", "Skill", 220, "w", False), ("repo", "GitHub repository", 250, "w", False),
                 ("installs", "Installs", 100, "e", False), ("status", "Status", 110, "w", False),
                 ("about", "What it does", 230, "w", True)],
-                px, height=8, on_select=self._draw_buttons)}
+                px, height=8, on_select=self._draw_buttons, many=True)}
 
     # ---- drawing ----
 
@@ -91,19 +92,23 @@ class SkillLists:
                 else "Installed" if skills.contents(have.folder) == skills.contents(s.folder)
                 else "Yours is different"}}
 
-    def _draw_skill_buttons(self, offer):
+    def _draw_skill_buttons(self, offer, offer_for):
         skill, found, idle = self._skill(), self._found_skill(), not self.working
-        own = skill and not skill.package
+        chosen = self._chosen_skills()
+        own = [s for s in chosen if not s.package]
+        ticked = self.tables["find_skills"].ticked()
+        have = {s.name for s in self.skills}
         offer(self.skill_page_btn, skill and skill.repo)
         offer(self.skill_open_btn, skill)
-        offer(self.skill_update_btn, skill and self._updatable(skill), idle)
+        offer_for(self.skill_update_btn, "skills", "Update", [s for s in chosen if self._updatable(s)])
         offer(self.skill_update_all_btn, sum(map(self._updatable, self.skills)) > 1, idle)
-        offer(self.skill_save_btn, own, idle)
-        offer(self.skill_remove_btn, own, idle)
+        offer_for(self.skill_save_btn, "skills", "Download", own)
+        offer_for(self.skill_remove_btn, "skills", "Remove…", own)
         offer(self.skill_search_btn, True, idle)
         offer(self.found_page_btn, found)
-        offer(self.found_save_btn, found, idle)
-        offer(self.found_install_btn, found, idle)
+        offer_for(self.found_save_btn, "find_skills", "Download", self._chosen_found())
+        offer_for(self.found_install_btn, "find_skills", "Install",
+                  [f for f in self._chosen_found() if not ticked or f["name"] not in have])
         if self.view == "skills":
             text = f"{skill.folder}\n{short(skill.about)}" + (f"\nNeeds: {short(skill.needs, 120)}" if skill.needs else "") if skill else ""
             if skill and not skill.package and not self._updatable(skill):
@@ -124,9 +129,11 @@ class SkillLists:
         chosen = self.tables["find_skills"].selected()
         return next((f for f in self.found_skills if f["id"] == chosen), None)
 
-    def _saved_skill(self):
-        chosen = self.tables["folder"].selected()
-        return next((s for s in self.saved_skills if s.id == chosen), None)
+    def _chosen_skills(self):
+        return self._chosen("skills", self.skills, lambda s: s.id)
+
+    def _chosen_found(self):
+        return self._chosen("find_skills", self.found_skills, lambda f: f["id"])
 
     def _new_saved_skills(self):
         have = {s.name for s in self.skills}
@@ -162,71 +169,79 @@ class SkillLists:
             repo, progress, self.stop_event.is_set) if repo else skills.search(words), done)
 
     def install_skill(self):
-        found = self._found_skill()
-        if not found:
+        have, chosen = {s.name for s in self.skills}, self._chosen_found()
+        wanted = {f["name"]: f for f in reversed(chosen) if f["name"] not in have}  # a name can be used only once
+        if not wanted:
+            if chosen:
+                self.app.notify(f"A skill named {chosen[0]['name']} is already installed.", "warn")
             return
-        if any(s.name == found["name"] for s in self.skills):
-            self.app.notify(f"A skill named {found['name']} is already installed.", "warn")
-            return
+        found, one = list(reversed(wanted.values())), len(wanted) == 1
+        what = f"the skill {found[0]['name']}" if one else f"{len(found)} skills"
         if messagebox.askyesno(
-                "Install skill", f"Install {found['name']} from {found['repo']}?\n\nA skill tells Pi what to do, "
+                "Install skill" if one else f"Install {what}",
+                "Install " + ", ".join(f"{f['name']} from {f['repo']}" for f in found) + "?\n\nA skill tells Pi what to do, "
                 "and Pi can run programs on your computer. Only install ones you trust.", icon="warning",
                 default="no", parent=self.app):
-            self._work(f"Installing {found['name']}…", lambda progress: skills.install(
-                found["name"], found["repo"], found["path"], progress, self.stop_event.is_set),
-                lambda name: f"Installed the skill {name}. Restart Pi or type /reload in it.")
+            self._each("Installing", [(f["name"], lambda progress, f=f: skills.install(
+                f["name"], f["repo"], f["path"], progress, self.stop_event.is_set)) for f in found], "skills",
+                f"Installed {what}. Restart Pi or type /reload in it.", self.tables["find_skills"])
 
     def update_skill(self, every=False):
-        chosen = [s for s in (self.skills if every else [self._skill()]) if s and self._updatable(s)]
+        chosen = [s for s in (self.skills if every else self._chosen_skills()) if self._updatable(s)]
         edited = [s.name for s in chosen if s.changed]
         if not chosen or edited and not messagebox.askyesno(
                 "Update skills", f"You edited {', '.join(edited)}. Updating replaces your changes. Go on?",
                 icon="warning", default="no", parent=self.app):
             return
-        self._work("Updating skills…", lambda progress: skills.update(chosen, progress, self.stop_event.is_set),
-                   lambda names: f"Updated {', '.join(names)}. Type /reload in Pi." if names
-                   else "Already the newest version.")
+
+        def done(names):
+            if not every:
+                self.tables["skills"].untick()
+            return f"Updated {', '.join(names)}. Type /reload in Pi." if names else "Already the newest version."
+        self._work("Updating skills…", lambda progress: skills.update(chosen, progress, self.stop_event.is_set), done)
 
     def remove_skill(self):
-        skill = self._skill()
-        if not skill or skill.package:
+        chosen = [s for s in self._chosen_skills() if not s.package]
+        if not chosen:
             return
-        if skill.linked:
-            text = "Only the link is removed. The files it points to stay."
-        else:
-            text = f"This deletes {skill.folder} for good."
-            if not skill.repo:
-                text += " This app doesn't know where it came from, so it can't download it again."
-            if skill.shared:
-                text += " Other AI programs on this computer may use it too."
-        if messagebox.askyesno("Remove skill", f"Remove {skill.name}?\n\n{text}", icon="warning",
+        texts = []
+        for skill in chosen:
+            if skill.linked:
+                text = "Only the link is removed. The files it points to stay."
+            else:
+                text = f"This deletes {skill.folder} for good."
+                if not skill.repo:
+                    text += " This app doesn't know where it came from, so it can't download it again."
+                if skill.shared:
+                    text += " Other AI programs on this computer may use it too."
+            texts.append(text if len(chosen) == 1 else f"{skill.name}: {text}")
+        what = chosen[0].name if len(chosen) == 1 else f"{len(chosen)} skills"
+        if messagebox.askyesno("Remove skill", f"Remove {what}?\n\n" + ui.lines(texts, 8), icon="warning",
                                default="no", parent=self.app):
-            self._change(lambda: skills.remove(skill), f"Removed the skill {skill.name}.")
+            def job():
+                for skill in chosen:
+                    skills.remove(skill)
+                self.tables["skills"].untick()
+            self._change(job, f"Removed {what if len(chosen) > 1 else f'the skill {what}'}.")
 
     def save_skill(self):
         folder = self.folder
         if self.view == "skills":
-            skill = self._skill()
-            if skill:
-                self._save_skills([skill])
+            self._save_skills([s for s in self._chosen_skills() if not s.package], self.tables["skills"])
             return
-        found = self._found_skill()
-        if found:
-            self._work(f"Saving {found['name']}…", lambda progress: skills.save_from(
-                found["name"], found["repo"], found["path"], folder, progress, self.stop_event.is_set),
-                lambda name: f"Saved the skill {name} in {folder}.")
+        found = self._chosen_found()
+        what = f"the skill {found[0]['name']}" if len(found) == 1 else f"{len(found)} skills"
+        self._each("Downloading", [(f["name"], lambda progress, f=f: skills.save_from(
+            f["name"], f["repo"], f["path"], folder, progress, self.stop_event.is_set)) for f in found], "skills",
+            f"Downloaded {what} to {folder}.", self.tables["find_skills"])
 
     def save_all_skills(self):
         self._save_skills([s for s in self.skills if not s.package])
 
-    def _save_skills(self, chosen):
+    def _save_skills(self, chosen, table=None):
         folder, first = self.folder, {}
         for s in chosen:
             first.setdefault(s.name, s)
-
-        def job(progress):
-            for s in first.values():
-                progress(f"Saving {s.name}…")
-                skills.save(s, folder)
         what = f"the skill {chosen[0].name}" if len(first) == 1 else f"{len(first)} skills"
-        self._work(f"Saving {what}…", job, lambda _r: f"Saved {what} in {folder}.")
+        self._each("Downloading", [(name, lambda _progress, s=s: skills.save(s, folder)) for name, s in first.items()],
+                   "skills", f"Downloaded {what} to {folder}.", table)

@@ -1,55 +1,23 @@
 # Local Model Manager — Design
 
 ## Goal
-Cycle through every model currently available in the local Ollama server,
-run a standardized performance test per model, and save structured results.
+Find the best settings for each model in the local Ollama server by measuring them, and apply them where programs use them.
 
 ## Scope
-- Ollama-only (no LM Studio, no remote providers).
-- Local Ollama server at `http://localhost:11434` (configurable).
-- Sequential execution (no VRAM contention, clean measurements).
+- Models run in Ollama, on `http://localhost:11434` unless changed. Pi can also use other servers.
+- One test at a time, so tests don't compete for GPU memory.
 
-## Prompt suite (fixed, small)
-Three prompts of increasing cost:
-1. **short** — one-sentence factual answer (e.g. capital of France).
-2. **medium** — summarize a short paragraph (~150 words of input, bounded output).
-3. **code** — "Write a Python function that..." (bounded output).
-
-All prompts are deterministic-ish (temperature 0.2, fixed system prompt) so
-results are comparable run-to-run.
-
-## Per-model procedure
-1. List models from `GET /api/tags`.
-2. Per model (fail-soft, sequential):
-   - Warmup call (uncounted) to force load; record cold-load time.
-   - For each prompt: N measured runs (default 3).
-   - Per run capture: latency, TTFT, load time, eval tokens/sec,
-     prompt-eval tokens/sec, total tokens/sec.
-   - Sanity check per run (see below). Record pass/fail + reason.
-   - Aggregate per prompt (median across runs) and overall per model
-     (equal-weighted mean of per-prompt median tokens/sec).
-3. Save results.
-
-## Sanity check
-A run "passes" if the reply answers the prompt: short names Paris, medium mentions
-the passage, code contains valid Python defining `is_palindrome` (parsed, never run).
-Refusals and empty replies fail. Length is not judged.
-
-## Output — `results/<timestamp>/`
-- `results.json` — everything, machine-readable; the app reads only this.
-
-## CLI
-```
-python -m model_testing [--host URL] [--runs N] [--timeout SEC]
-                        [--prompts short,medium,code] [--out DIR]
-                        [--keep-going/--no-keep-going] [--verbose]
-```
+## How speed is measured
+`runner.py` loads the model with one short call that doesn't count, then asks two prompts (a summary and a small function)
+twice each at temperature 0.2. The speed is the middle run of each prompt, averaged. Auto-tune also times reading, with new
+text each time because Ollama remembers what it read. Answers are not judged there. There are no separate benchmarks:
+a measurement is only kept if it helps to choose settings.
 
 ## Architecture
 - `model_testing/ollama_client.py` — API wrapper (list models, generate, store settings in a model).
-- `model_testing/questions.py` — everything models are asked: timed prompts, long input, smartness
-  questions with their checks, and `TEST_VERSION`.
-- `model_testing/runner.py` — warmup + measured runs + sanity + smartness + long input.
+- `model_testing/questions.py` — everything models are asked: timed prompts, filler text, and questions with known answers
+  to compare thinking levels.
+- `model_testing/runner.py` — times how fast a model writes with given settings.
 - `model_testing/catalog.py` — recommended models and the speed to expect from them.
 - `model_testing/model_facts.py` — release dates, developers and countries.
 - `model_testing/programs.py` — downloads Ollama, Python, Node.js and Pi (through `pi_offline.py`) to the offline folder and installs
@@ -90,11 +58,10 @@ python -m model_testing [--host URL] [--runs N] [--timeout SEC]
   `guided_dialog.py` is its window; the steps use the same functions as the other pages, so results are kept and can be undone.
 - `launcher.py`, `ui.py`, `models_page.py`, `pi_page.py`, `pi_dialogs.py`, `skills_page.py` and the other `*_dialog.py` files — desktop app.
 - `tests/` — unit tests with a fake Ollama server.
-- `model_testing/metrics.py` — aggregation, noise threshold and best model per job.
-- `model_testing/report.py` — saves, loads and deletes `results.json`.
+- `model_testing/metrics.py` — how sizes, times and parameters are shown.
 - `model_testing/server_settings.py` — Ollama's own settings: reads, changes and undoes them, or gives the commands.
-- `model_testing/__main__.py` — CLI orchestration.
 
 ## Non-goals
+- Benchmarks to rank models against each other.
 - Running code written by models, or judging answers with another model.
 - Concurrent model execution.

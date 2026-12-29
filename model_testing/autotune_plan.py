@@ -36,6 +36,8 @@ class PlanBox(ttk.Frame):
         self.kind_box = ttk.Combobox(self.bar, textvariable=self.kind, values=list(KINDS), width=11,
                                      state="readonly")
         self.value_box = ttk.Combobox(self.bar, textvariable=self.value, width=6)
+        ui.tip(self.kind_box, "Which setting your own test changes.")
+        ui.tip(self.value_box, "The value to try. Then press Add.")
         self.kind_box.pack(side="left", padx=px(6))
         self.value_box.pack(side="left")
         self.add_btn = ttk.Button(self.bar, text="Add", command=self.add)

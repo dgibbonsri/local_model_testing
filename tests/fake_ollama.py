@@ -85,10 +85,9 @@ class FakeOllama:
                     return
                 fake.loaded = {"name": body["model"], "size": fake.vram(options) + 100, "size_vram": fake.vram(options),
                                "context_length": options.get("num_ctx", 8192)}
-                found = re.search(r"opens with code (\d+)", prompt)
                 codes = " ".join(re.findall(r"code of the \w+ is (\d+)", prompt))
                 text = (fake.reply(prompt) if fake.reply else None) or codes or (
-                    found.group(1) if found else CODE if "is_palindrome" in prompt
+                    CODE if "is_palindrome" in prompt
                     else "Aldervale grew after the railway came." if "Aldervale" in prompt
                     else "Paris.")
                 self._send({"response": text}, {"done": True, "done_reason": "stop",

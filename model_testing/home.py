@@ -54,7 +54,23 @@ def model_status(used: dict | None, measured: dict | None, still_counts: bool, u
         mine = seconds(trial, use)
         return Status(SLOWER, "warn", f"{fastest}; these settings reached {trial['speed']:.1f}" + (
             f" and take {mine:.0f} s." if turn and mine else "."), trial["speed"])
-    return Status("✓ Optimised", "best", "The fastest that auto-tune found with this context.", trial["speed"])
+    return Status("✓ Tuned", "best", "The fastest that auto-tune found with this context.", trial["speed"])
+
+
+def needs_tuning(counts: bool, measured: dict | None, need: int | None) -> bool:
+    """Is there no usable auto-tune result for the context a model needs? `counts`: is the result not outdated?"""
+    return not counts or bool(need) and need not in tuning.tested_sizes(measured)
+
+
+def tuned_line(statuses: list[Status]) -> str:
+    """How many models use the best settings, or "" while that is not known."""
+    known = [s for s in statuses if s.tag != "muted"]
+    if not known or len(known) < len(statuses):
+        return ""
+    good, total = sum(s.tag == "best" for s in known), len(known)
+    if good < total:
+        return f"{good} of {total} models are tuned" if total > 1 else "Your model is not tuned"
+    return "All models are tuned" if total > 1 else "Your model is tuned"
 
 
 def fastest(used: dict | None, measured: dict | None, still_counts: bool, use: str | None = None) -> dict | None:

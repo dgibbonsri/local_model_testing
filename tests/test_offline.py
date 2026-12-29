@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
 from model_testing import catalog, offline
-from model_testing.ollama_client import Cancelled, OllamaError, library_path, MODEL_NAME, too_old
+from model_testing.ollama_client import Cancelled, ModelInfo, OllamaError, library_path, MODEL_NAME, too_old
 from model_testing.model_facts import countries
 from model_testing.tuning import Hardware
 
@@ -124,6 +124,17 @@ class Recommended(unittest.TestCase):
         self.assertEqual(catalog.good_for("gemma4:12b-tuned"), "General")
         self.assertEqual(catalog.good_for("qwen4"), "Coding, agents")
         self.assertEqual(catalog.good_for("someone/else:7b"), "—")
+
+    def test_copies_count_as_their_original(self):
+        def info(name, size, params, quant="Q4", family="f"):
+            return ModelInfo(name, family, params, quant, size_bytes=size)
+        models = [info("gpt-64k:latest", 13793441596, "20.9B"),
+                  info("hf.co/unsloth/Qwen3.8-27B-GGUF:UD-IQ3_XXS", 11866007824, "27.3B", "IQ3"),
+                  info("mine:latest", 11866007811, "27.3B", "IQ3"),
+                  info("other:latest", 11866007811, "27.3B", "IQ3", "another"),
+                  info("same-size:latest", 13793441596, "70B")]
+        self.assertEqual([catalog.good_for(m.name, models) for m in models],
+                         ["Reasoning", "Coding, general", "Coding, general", "—", "—"])
         self.assertEqual(catalog.can_do("gemma4:12b"), "tools, images, audio, thinking")
         self.assertEqual(catalog.can_do("phi4:14b"), "text only")
         self.assertEqual(catalog.can_do("someone/else:7b"), "—")

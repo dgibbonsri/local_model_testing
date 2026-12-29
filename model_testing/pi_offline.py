@@ -81,7 +81,7 @@ def _files(folder: str) -> str:
 def _file(folder: str, name) -> str:
     """Path of a saved file. The name comes from the folder, so it is checked."""
     if not isinstance(name, str) or not FILE.fullmatch(name):
-        raise PiError(f"The offline folder has an unexpected file name: {str(name)[:80]}")
+        raise PiError(f"The download folder has an unexpected file name: {str(name)[:80]}")
     return os.path.join(_files(folder), name)
 
 
@@ -568,7 +568,7 @@ def _unpack(path: str, target: str) -> None:
 def _checked(folder: str, item: dict) -> str:
     path = _file(folder, item["file"])
     if not _matches(path, item["integrity"]):
-        raise PiError(f"{item['file']} in the offline folder is damaged. Copy the folder again.")
+        raise PiError(f"{item['file']} in the download folder is damaged. Copy the folder again.")
     return path
 
 
