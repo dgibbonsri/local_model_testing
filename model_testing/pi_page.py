@@ -324,8 +324,8 @@ class PiPage(SkillLists, ttk.Frame):
     def _speed_in_pi(self, name, entry) -> float | None:
         """What auto-tune measured with the context size Pi uses, if it tried that one."""
         rec, trial = self.app.recommended.get(name), None
-        if entry and rec and rec.speed:
-            trial = tuning.tested_sizes(self.app.measured.get(name)).get(entry.get("contextWindow"))
+        if entry and rec and rec.counts:
+            trial = tuning.tested_sizes(self.app.measured.get(name), "pi").get(entry.get("contextWindow"))
         return trial and trial["speed"]
 
     def _too_small(self, entry) -> bool:
@@ -335,7 +335,7 @@ class PiPage(SkillLists, ttk.Frame):
 
     def _draw(self):
         app = self.app
-        self.problem = ""
+        self.problem, before = "", set(self.in_pi)
         try:
             self.packages, self.default = pi.packages(), pi.default_model()
         except pi.PiError as e:
@@ -344,6 +344,8 @@ class PiPage(SkillLists, ttk.Frame):
             self.provider, self.in_pi = pi.ollama_models(app.host)
         except pi.PiError as e:
             self.provider, self.in_pi, self.problem = None, {}, str(e)
+        if app.models and set(self.in_pi) != before:
+            app.needs_changed()  # models in Pi are for coding unless something else was chosen
 
         newest = self.latest.get(pi.PI_PACKAGE, "")
         newer = pi.is_newer(newest, self.version or "")
@@ -586,6 +588,7 @@ class PiPage(SkillLists, ttk.Frame):
         if problem is not None:
             self.measuring, self.usage, self.usage_problem = False, usage, problem
             self._draw()
+            self.app.needs_changed()
         waiting, self.after_measuring = self.after_measuring, []
         for then in waiting:
             then()
@@ -593,12 +596,12 @@ class PiPage(SkillLists, ttk.Frame):
     def _facts(self, model) -> dict:
         """What is known about context sizes of a model, for the window that asks for one."""
         rec = self.app.recommended.get(model.name)
-        found = self.app.measured.get(model.name) if rec and rec.speed else None
+        found = self.app.measured.get(model.name) if rec and rec.counts else None
         now = self.in_pi.get(model.name, {}).get("contextWindow")
-        tuned = rec.options.get("num_ctx") if found else None
+        tuned = rec.options.get("num_ctx") if found and rec.speed else None
         return {"now": now if isinstance(now, int) else None, "tuned": tuned,
                 "suggested": pi_context.suggest(self.usage, tuned, model.context_length),
-                "speeds": {size: t["speed"] for size, t in tuning.tested_sizes(found).items()}}
+                "speeds": {size: t["speed"] for size, t in tuning.tested_sizes(found, "pi").items()}}
 
     def add(self, names):
         """Add installed models to Pi, or change their context size, after asking for the size."""
@@ -618,10 +621,10 @@ class PiPage(SkillLists, ttk.Frame):
         jobs = []
         for m in models if both else ():
             rec, size = app.recommended.get(m.name), sizes[m.name]
-            found = app.measured.get(m.name) if rec and rec.speed else None
+            found = app.measured.get(m.name) if rec and rec.counts else None
             # What was measured with this size is better than what happens to be in use.
             own = None if size in tuning.tested_sizes(found) else app.tuning.get(m.name)
-            jobs.append((m, tuning.options_for(size, own, found, app.hardware) if tuning.is_local(host)
+            jobs.append((m, tuning.options_for(size, own, found, app.hardware, "pi") if tuning.is_local(host)
                          else {**(app.tuning.get(m.name) or {}), "num_ctx": size}))
 
         def job(progress):

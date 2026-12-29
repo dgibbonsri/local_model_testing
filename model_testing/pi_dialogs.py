@@ -19,14 +19,15 @@ HINTS = {pi.NO_TOKEN: "For servers that don't ask for one.",
 
 
 class Dialog(tk.Toplevel):
-    def __init__(self, app, title, size):
+    def __init__(self, app, title, size, large=False):
         super().__init__(app)
         self.app = app
         px = self.px = app.px
         self.title(title)
         self.configure(background=ui.BG)
         self.geometry(f"{px(size[0])}x{px(size[1])}")
-        self.transient(app)
+        if not large:
+            self.transient(app)  # which takes away the button to enlarge the window
         self.box = ui.card(self, title, px)
         self.box.outer.pack(fill="both", expand=True, padx=px(12), pady=px(12))
         bottom = ttk.Frame(self.box, style="Plain.TFrame")
@@ -35,6 +36,8 @@ class Dialog(tk.Toplevel):
         self.save_btn.pack(side="left")
         self.close_btn = ttk.Button(bottom, text="Cancel", command=self.destroy)
         self.close_btn.pack(side="left", padx=px(8))
+        if large:
+            ui.full_screen(self, bottom).pack(side="right")
         self.message = ttk.Label(self.box, style="Muted.TLabel", wraplength=px(size[0] - 60), justify="left")
         self.message.pack(side="bottom", anchor="w", pady=(px(8), 0))
         self.bind("<Escape>", lambda _e: self.destroy())

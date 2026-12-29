@@ -5,6 +5,7 @@ from typing import NamedTuple
 
 from . import pi_context, tuning
 from .ollama_client import _parameters
+from .uses import ranking, seconds, timed, USES
 
 MEASURED, ESTIMATE, GIVEN = "Measured", "Estimate", "From the model"
 BASES = {MEASURED: "timed on this computer by auto-tune",
@@ -58,16 +59,17 @@ def _rest(key: str, options: dict) -> tuple:
     return tuple(sorted((k, v) for k, v in options.items() if k != key))
 
 
-def compared(key: str, options: dict, trials: list[dict]) -> list[dict]:
+def compared(key: str, options: dict, trials: list[dict], use: str | None = None) -> list[dict]:
     """Tests that differ only in this setting, one of them with the value in `options`; the largest such group.
 
     Anything else would compare apples with oranges: the speed may come from another setting.
     """
     groups: dict[tuple, dict] = {}
+    rank = ranking(trials, use)
     for t in trials:
         same = groups.setdefault(_rest(key, t["options"]), {})
         value = t["options"].get(key)
-        if value not in same or (t["speed"] or 0) > (same[value]["speed"] or 0):
+        if value not in same or rank(t) > rank(same[value]):
             same[value] = t
     found = [(len(same), rest == _rest(key, options), list(same.values()))
              for rest, same in groups.items() if (same.get(options.get(key)) or {}).get("speed")]
@@ -79,17 +81,22 @@ def _failure(trial: dict) -> str:
     return "ran out of memory" if "memory" in (trial["error"] or "").lower() else "failed"
 
 
-def _comparison(key: str, options: dict, group: list[dict]) -> str:
-    """The speeds of a group of tests in words."""
+def _comparison(key: str, options: dict, group: list[dict], use: str | None = None) -> str:
+    """The speeds of a group of tests in words, as the time of a typical turn if that is known."""
+    rank, by_time = ranking(group, use), timed(group, use)
+
+    def number(trial: dict, unit: bool = False) -> str:
+        return (f"{seconds(trial, use):.1f} s" + (" a turn" if unit else "") if by_time
+                else f"{trial['speed']:.1f}" + (" tok/s" if unit else ""))
     mine = next(t for t in group if t["options"].get(key) == options.get(key))
-    others = sorted((t for t in group if t is not mine), key=lambda t: -(t["speed"] or 0))
-    top, speed = max(t["speed"] or 0 for t in group), mine["speed"]
+    others = sorted((t for t in group if t is not mine), key=lambda t: -rank(t))
+    top, speed = max(map(rank, group)), rank(mine)
     place = ("the fastest" if speed >= top else "as fast as the best, within 3%" if speed >= tuning.CLOSE * top
              else "slower than the best")
     name = _named(key, mine)
-    rest = ", ".join(f"{_named(key, t)} {t['speed']:.1f}" if t["speed"] else f"{_named(key, t)} {_failure(t)}"
+    rest = ", ".join(f"{_named(key, t)} {number(t)}" if t["speed"] else f"{_named(key, t)} {_failure(t)}"
                      for t in others)
-    text = f"{name[0].upper()}{name[1:]}: {speed:.1f} tok/s, {place}. Others: {rest}."
+    text = f"{name[0].upper()}{name[1:]}: {number(mine, True)}, {place}. Others: {rest}."
     if speed < tuning.CLOSE * top and _rest(key, mine["options"]) != _rest(key, options):
         text += " The faster one was not timed together with the other recommended settings."
     return text
@@ -100,19 +107,19 @@ def _where(options: dict, trials: list[dict]) -> float | None:
     return next((t["gpu_percent"] for t in trials if t["options"] == options), None)
 
 
-def _why_context(options, used, trials, limit, usage, in_pi) -> tuple[str, str]:
+def _why_context(options, used, trials, limit, usage, in_pi, use=None, tuned=False) -> tuple[str, str]:
     """(the reason, what to watch out for)"""
     size, now = options.get("num_ctx") or 0, used.get("num_ctx")
     why, notes = [], []
-    group = compared("num_ctx", options, trials)
+    group, rank = compared("num_ctx", options, trials, use), ranking(trials, use)
     if group:
-        why.append(_comparison("num_ctx", options, group))
+        why.append(_comparison("num_ctx", options, group, use))
         mine = next(t for t in group if t["options"].get("num_ctx") == size)
         timed = [t for t in group if t["speed"] and t["options"].get("num_ctx")]
         less = [t for t in timed if t["options"]["num_ctx"] < size]
-        more = min((t for t in timed if t["options"]["num_ctx"] > size and t["speed"] < tuning.CLOSE * mine["speed"]),
+        more = min((t for t in timed if t["options"]["num_ctx"] > size and rank(t) < tuning.CLOSE * rank(mine)),
                    key=lambda t: t["options"]["num_ctx"], default=None)
-        if less and mine["speed"] >= tuning.CLOSE * max(t["speed"] for t in less):
+        if less and rank(mine) >= tuning.CLOSE * max(map(rank, less)):
             why.append("So the extra room costs no speed with short texts.")
         if more and None not in (more["gpu_percent"], mine["gpu_percent"]) and (
                 more["gpu_percent"] < mine["gpu_percent"] - 2):
@@ -120,9 +127,13 @@ def _why_context(options, used, trials, limit, usage, in_pi) -> tuple[str, str]:
                        f"GPU, instead of {mine['gpu_percent']:.0f}%.")
     elif trials:
         why.append("Other sizes were not timed with the rest of these settings.")
+    elif use:
+        name = USES[use].name
+        why.append(f"{'What it has now, enough' if now == size else 'Enough'} for {name[0].lower()}{name[1:]}." +
+                   (" Auto-tune has not tried this size yet." if tuned else ""))
     else:
         why.append("A starting size that usually leaves enough memory for the model itself.")
-    if now and now != size and now not in tuning.tested_sizes({"trials": trials}):
+    if now and now > size and now not in tuning.tested_sizes({"trials": trials}):
         notes.append(f"The {now:,} in use has no usable timing, so this is no advice to change it: auto-tune with {now:,} first.")
     if in_pi and usage:
         need = min(pi_context.smallest(usage), limit or 1 << 40)
@@ -130,10 +141,10 @@ def _why_context(options, used, trials, limit, usage, in_pi) -> tuple[str, str]:
     return " ".join(why), " ".join(notes)
 
 
-def _why_gpu(options, trials, size_bytes, hw) -> str:
-    group = compared("num_gpu", options, trials)
+def _why_gpu(options, trials, size_bytes, hw, use=None) -> str:
+    group = compared("num_gpu", options, trials, use)
     if group:
-        return _comparison("num_gpu", options, group)
+        return _comparison("num_gpu", options, group, use)
     if not hw.vram_bytes:
         return "No NVIDIA GPU was found, so the model runs on the CPU."
     if trials:
@@ -143,24 +154,28 @@ def _why_gpu(options, trials, size_bytes, hw) -> str:
         return "The model ran out of GPU memory before. Without the GPU it should load, but slowly."
     if layers:
         return f"All of it should fit ({sizes}), and the GPU is much faster than the CPU."
-    if size_bytes + 0.6e9 <= hw.vram_bytes:
+    if size_bytes < hw.vram_bytes and not tuning.fits_whole(size_bytes, options.get("num_ctx") or 8192, hw):
+        return f"May not fit whole next to this much context ({sizes}), so Ollama puts on what fits."
+    if size_bytes < hw.vram_bytes:
         return "Layers set by hand ran out of GPU memory before, so Ollama puts on what fits."
     return f"Too big to fit whole ({sizes}), so Ollama puts on what fits and the CPU does the rest."
 
 
-def _why_threads(options, trials, hw) -> str:
+def _why_threads(options, trials, hw, use=None, before=None) -> str:
     on_gpu = _where(options, trials)
     if on_gpu is not None and on_gpu >= WHOLE:
         return "The whole model was on the GPU, so the CPU had hardly anything to do."
-    group = compared("num_thread", options, trials)
+    group, rank = compared("num_thread", options, trials, use), ranking(trials, use)
     if group:
-        text = _comparison("num_thread", options, group)
-        mine, own = (next((t["speed"] for t in group if t["options"].get("num_thread") == value), None)
+        text = _comparison("num_thread", options, group, use)
+        mine, own = (next((rank(t) for t in group if t["options"].get("num_thread") == value), None)
                      for value in (options.get("num_thread"), None))
         gain = 100 * (mine / own - 1) if mine and own else 0
         return text + (f" That is {gain:.0f}% faster than leaving it to Ollama." if gain >= 3 else "")
     if trials:
         return "Other numbers of threads were not timed."
+    if options.get("num_thread") and (before or {}).get("num_thread") == options["num_thread"]:
+        return "The best that auto-tune found with another context size. Not timed with this one yet."
     if options.get("num_thread"):
         return (f"The {hw.fast_cores} main cores, minus two for other programs. Often fastest, but only a test can tell."
                 if hw.fast_cores > 3 else "One for each main core.")
@@ -168,17 +183,20 @@ def _why_threads(options, trials, hw) -> str:
 
 
 def reasons(used: dict | None, rec: tuning.Recommendation, measured: dict | None, hw: tuning.Hardware,
-            size_bytes: int = 0, limit: int | None = None, usage=None, in_pi: bool = False) -> list[Reason]:
+            size_bytes: int = 0, limit: int | None = None, usage=None, in_pi: bool = False,
+            use: str | None = None) -> list[Reason]:
     """The reason for each setting this app changes. `measured` counts only if `rec` comes from it.
 
     `usage` is a pi_context.Usage, `in_pi`: does Pi have this model? `limit`: the most context it allows.
+    `use`: a key of USES.
     """
     used, options = used or {}, rec.options
     trials = measured["trials"] if measured and rec.speed else []
+    before = measured["options"] if measured and rec.counts else None
     texts = {} if not options else {
-        "num_ctx": _why_context(options, used, trials, limit, usage, in_pi),
-        "num_gpu": (_why_gpu(options, trials, size_bytes, hw), ""),
-        "num_thread": (_why_threads(options, trials, hw), "")}
+        "num_ctx": _why_context(options, used, trials, limit, usage, in_pi, use, rec.counts),
+        "num_gpu": (_why_gpu(options, trials, size_bytes, hw, use), ""),
+        "num_thread": (_why_threads(options, trials, hw, use, before), "")}
     return [Reason(key, label, value_text(key, used.get(key)), value_text(key, options.get(key)) if options else "",
                    (MEASURED if trials else ESTIMATE) if options else "", *texts.get(key, ("", "")))
             for key, label, *_ in tuning.OPTIONS]
@@ -190,12 +208,15 @@ def given(shown: dict | None) -> list[Reason]:
     return [Reason(key, key, found[key], "", GIVEN, about) for key, about in GIVEN_SETTINGS.items() if key in found]
 
 
-def tests(measured: dict | None, used: dict | None, options: dict) -> list[dict]:
-    """Rows about everything auto-tune timed, fastest first."""
-    rows = []
-    for t in sorted((measured or {}).get("trials") or [], key=lambda t: -(t["speed"] or 0)):
+def tests(measured: dict | None, used: dict | None, options: dict, use: str | None = None) -> list[dict]:
+    """Rows about everything auto-tune timed, best first."""
+    rows, trials = [], (measured or {}).get("trials") or []
+    rank = ranking(trials, use)
+    for t in sorted(trials, key=lambda t: -rank(t)):
         notes = [text for text, on in (("in use", t["options"] == used), ("recommended", t["options"] == options)) if on]
+        if t.get("runs", 1) > 1:
+            notes.append(f"average of {t['runs']}")
         rows.append({"settings": tuning.describe(t["options"]), "speed": t["speed"],
-                     "gpu": t["gpu_percent"], "note": ", ".join(notes) or ("" if t["speed"] else _failure(t)),
+                     "read": t.get("read_speed"), "turn": seconds(t, use), "gpu": t["gpu_percent"], "note": ", ".join(notes) or ("" if t["speed"] else _failure(t)),
                      "best": t["options"] == options})
     return rows

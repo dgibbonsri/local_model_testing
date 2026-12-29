@@ -106,7 +106,7 @@ class HomePage(ttk.Frame):
         self.model_buttons = [self.apply_btn, self.undo_btn, self.why_btn, self.tune_btn, self.context_btn, self.tuning_btn]
         for button in self.model_buttons:
             button.pack(side="left", padx=(0, px(6)))
-        ttk.Button(row, text="Add a model", command=lambda: self.go_models("recommended")).pack(side="right")
+        ttk.Button(row, text="Set up a model…", style="Accent.TButton", command=app.open_setup).pack(side="right")
         self.about = ttk.Label(card, style="Muted.TLabel", justify="left")
         ui.wrap(self.about, card)
         self.about.pack(side="bottom", anchor="w", pady=(px(6), 0))
@@ -241,7 +241,8 @@ class HomePage(ttk.Frame):
                 status = home.Status("—", "muted", "Settings can only be measured for Ollama on this computer.")
             else:
                 rec = app.recommended.get(m.name)
-                status = home.model_status(used, app.measured.get(m.name), bool(rec and rec.speed))
+                need, use = app.need_of(m)
+                status = home.model_status(used, app.measured.get(m.name), bool(rec and rec.counts), use, need)
             self.status[m.name] = status
             used, memory = used or {}, self.loaded.get(m.name)
             on_gpu = f", {100 * memory['vram_bytes'] / memory['size_bytes']:.0f}% on the GPU" if (
@@ -280,7 +281,7 @@ class HomePage(ttk.Frame):
 
     def _fastest(self, name) -> dict | None:
         rec = self.app.recommended.get(name)
-        return home.fastest(self.app.pi_page.used.get(name), self.app.measured.get(name), bool(rec and rec.speed))
+        return home.fastest(self.app.pi_page.used.get(name), self.app.measured.get(name), bool(rec and rec.counts), self.app.use_of(name))
 
     def _draw_pi(self):
         page = self.app.pi_page
@@ -318,7 +319,7 @@ class HomePage(ttk.Frame):
         elif kind == "refresh":
             self.app.refresh_models()
         elif kind == "add":
-            self.go_models("recommended")
+            self.app.open_setup()
         elif kind == "programs":
             self.go_models("programs")
         elif kind == "show":

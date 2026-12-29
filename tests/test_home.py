@@ -34,6 +34,15 @@ class ModelStatus(unittest.TestCase):
                 found = self.status(**used)
                 self.assertEqual((found.text, found.speed), (text, speed))
 
+    def test_reading_counts_for_the_use(self):
+        trials = [{**trial(20.0, num_ctx=8192, num_thread=8), "read_speed": 100.0},
+                  {**trial(18.0, num_ctx=8192, num_thread=10), "read_speed": 400.0}]
+        for use, text in ((None, "✓ Optimised"), ("pi", "Can be faster")):
+            self.assertEqual(home.model_status(trials[0]["options"], {"trials": trials}, True, use, 8192).text, text)
+        self.assertEqual(home.fastest(trials[0]["options"], {"trials": trials}, True, "pi"), trials[1]["options"])
+        self.assertEqual(home.model_status(trials[0]["options"], {"trials": trials}, True, "pi", 24576).text,
+                         "Too little context")
+
     def test_without_a_usable_measurement(self):
         self.assertEqual(self.status(measured=None, num_ctx=8192).text, "Not tuned")
         self.assertEqual(self.status(counts=False, num_ctx=8192, num_thread=10).text, "Tune again")
@@ -105,7 +114,7 @@ class Loaded(unittest.TestCase):
     def test_loaded_models_count_what_the_cpu_reads_from_the_file(self):
         with FakeOllama() as fake:
             self.assertEqual(loaded_models(fake.host, {"tiny:1b": 1000}), {})
-            fake.loaded = {"name": "tiny:1b", "size": 500, "size_vram": 400, "context_length": 8192}
+            fake.loaded = {"name": "tiny:1b", "size": 500, "size_vram": 400, "context_length": 8192, "expires": None}
             self.assertEqual(loaded_models(fake.host, {"tiny:1b": 1000}), {
-                "tiny:1b": {"size_bytes": 1000, "vram_bytes": 400, "context_length": 8192}})
+                "tiny:1b": {"size_bytes": 1000, "vram_bytes": 400, "context_length": 8192, "expires": None}})
             self.assertEqual(loaded_models(fake.host, {})["tiny:1b"]["size_bytes"], 500)

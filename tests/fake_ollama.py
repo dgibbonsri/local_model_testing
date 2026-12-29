@@ -14,6 +14,7 @@ class FakeOllama:
         self.speed, self.vram, self.reply = speed, vram, reply
         self.models = ["tiny:1b", "other:2b"]
         self.tokens = lambda prompt: 3000  # how many tokens a prompt has
+        self.reads = lambda options: 3000  # tokens it reads per second
         self.shown = {}      # model -> what /api/show adds
         self.break_create = False
         self.deleted, self.requests, self.loaded = [], [], {}
@@ -92,7 +93,8 @@ class FakeOllama:
                     else "Paris.")
                 self._send({"response": text}, {"done": True, "done_reason": "stop",
                     "eval_count": 100, "eval_duration": int(100 / speed * 1e9),
-                    "prompt_eval_count": fake.tokens(prompt), "prompt_eval_duration": 10**9,
+                    "prompt_eval_count": fake.tokens(prompt),
+                    "prompt_eval_duration": int(fake.tokens(prompt) / fake.reads(options) * 1e9),
                     "total_duration": 2 * 10**9, "load_duration": 10**8})
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)

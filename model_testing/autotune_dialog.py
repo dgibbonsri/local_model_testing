@@ -9,28 +9,42 @@ from tkinter import ttk
 from . import pi_context, tuning, ui
 from .autotune_plan import numbers, outcome, PlanBox
 from .ollama_client import Cancelled
+from .uses import seconds, turn_text, USES
 
 
 ONE, TWICE = "Only this size", "Twice as much"
 
 
 class TuneOptions(ttk.Frame):
-    """What an auto-tune should try: context sizes, GPU layers and CPU threads."""
+    """What an auto-tune should try: context sizes, GPU layers and CPU threads.
 
-    def __init__(self, parent, app, context, limit=None):
+    `use`: what the model is used for. None for several models, which each have their own use and context.
+    """
+
+    def __init__(self, parent, app, context, limit=None, use=None):
         super().__init__(parent, style="Plain.TFrame")
-        px, usage = app.px, app.pi_page.usage
+        px = app.px
         sizes = [str(size) for size in tuning.choices(None, limit)["num_ctx"]]
         self.context, self.up_to = tk.StringVar(value=str(context)), tk.StringVar(value=TWICE)
         self.gpu, self.threads = tk.BooleanVar(value=True), tk.BooleanVar(value=True)
         self.row = ttk.Frame(self, style="Plain.TFrame")
         self.row.pack(fill="x")
-        ttk.Label(self.row, text="Context you need", style="Card.TLabel").pack(side="left")
-        boxes = [ttk.Combobox(self.row, textvariable=self.context, values=sizes, width=8)]
-        boxes[0].pack(side="left", padx=px(8))
-        ttk.Label(self.row, text="and compare up to", style="Card.TLabel").pack(side="left")
+        self.app, self.limit, self.use = app, limit, use
+        if use:
+            ttk.Label(self.row, text="Used for", style="Card.TLabel").pack(side="left")
+            self.use_box = ttk.Combobox(self.row, values=[u.name for u in USES.values()], width=15, state="readonly")
+            self.use_box.set(USES[use].name)
+            self.use_box.bind("<<ComboboxSelected>>", self._use_chosen)
+            self.use_box.pack(side="left", padx=px(8))
+        boxes = []
+        if use:
+            ttk.Label(self.row, text="Context", style="Card.TLabel").pack(side="left")
+            boxes.append(ttk.Combobox(self.row, textvariable=self.context, values=sizes, width=8))
+            boxes[0].pack(side="left", padx=px(8))
+        ttk.Label(self.row, text="and compare up to" if use else "Compare with context up to",
+                  style="Card.TLabel").pack(side="left")
         boxes.append(ttk.Combobox(self.row, textvariable=self.up_to, values=[ONE, TWICE, *sizes], width=14))
-        boxes[1].pack(side="left", padx=px(8))
+        boxes[-1].pack(side="left", padx=px(8))
         row = ttk.Frame(self, style="Plain.TFrame")
         row.pack(fill="x", pady=(px(6), 0))
         ttk.Label(row, text="Try different", style="Card.TLabel").pack(side="left", padx=(0, px(8)))
@@ -38,12 +52,29 @@ class TuneOptions(ttk.Frame):
             ("GPU layers", self.gpu), ("CPU threads", self.threads))]
         for tick in ticks:
             tick.pack(side="left", padx=(0, px(12)))
-        ttk.Label(row, style="Muted.TLabel", font=app.fonts["small"], text=(
-            f"Your Pi needs about {pi_context.smallest(usage):,} of context." if usage else
-            "Less context is faster, but long chats and files get cut off.")).pack(side="left")
+        self.about = ttk.Label(row, style="Muted.TLabel", font=app.fonts["small"], text=turn_text(use) if use else "")
+        self.about.pack(side="left")
+        if use:
+            self.need = ttk.Label(self, justify="left")
+            ui.wrap(self.need, self)
+            self.need.pack(anchor="w", pady=(px(6), 0))
+            self.context.trace_add("write", lambda *_: self.explain())
+            self.explain()
         self.inputs = [*boxes, *ticks]
         for box in boxes:
             box.bind("<<ComboboxSelected>>", lambda e: e.widget.selection_clear())
+
+    def explain(self):
+        """Say why the use needs this much context."""
+        if self.use and self.winfo_exists():
+            text = self.context.get().replace(",", "").strip()
+            show_need(self.need, self.use, self.app.pi_page.usage, int(text) if text.isdigit() else 0)
+
+    def _use_chosen(self, _event):
+        self.use = next(key for key, u in USES.items() if u.name == self.use_box.get())
+        self.use_box.selection_clear()
+        self.about.configure(text=turn_text(self.use))
+        self.context.set(str(pi_context.needed(self.use, self.app.pi_page.usage, limit=self.limit)))
 
     def on_change(self, call):
         for var in (self.context, self.up_to, self.gpu, self.threads):
@@ -56,7 +87,8 @@ class TuneOptions(ttk.Frame):
             if not size:
                 raise ValueError(f"Choose {what}, for example 8192.")
             return size
-        context, chosen = number(self.context.get(), "the context you need"), self.up_to.get().strip()
+        context = number(self.context.get(), "the context you need") if self.use else 0
+        chosen = self.up_to.get().strip()
         up_to = None if chosen == TWICE else 0 if chosen == ONE else number(chosen, "a size to compare up to")
         if up_to and up_to < context:
             raise ValueError("The size to compare up to must not be smaller than the context you need.")
@@ -65,6 +97,14 @@ class TuneOptions(ttk.Frame):
     def enable(self, on: bool):
         for widget in self.inputs:
             widget.configure(state="normal" if on else "disabled")
+        if self.use:
+            self.use_box.configure(state="readonly" if on else "disabled")
+
+
+def show_need(label, use, usage, size):
+    """Explain a context size in this label."""
+    text, short = pi_context.explain(use, usage, size) if size else ("Choose or type a number of tokens.", True)
+    label.configure(text=f"⚠ {text}" if short else text, style="Card.TLabel", foreground=ui.WARN if short else ui.MUTED)
 
 
 def merged(app, model, result: dict, context: int, current: dict, options: dict) -> tuple[dict, bool]:
@@ -73,9 +113,9 @@ def merged(app, model, result: dict, context: int, current: dict, options: dict)
     Otherwise a run of just a few tests would replace a complete one as the recommendation.
     """
     rec = app.recommended.get(model.name)
-    if not (options["skip"] and rec and rec.speed):  # without a speed, earlier results are outdated
+    if not (options["skip"] and rec and rec.counts):
         return result, False
-    both = tuning.with_earlier(result, app.measured[model.name]["trials"], context, current)
+    both = tuning.with_earlier(result, app.measured[model.name]["trials"], context, current, options.get("use"))
     return both, len(both["trials"]) > len(result["trials"])
 
 
@@ -90,19 +130,20 @@ class AutoTuneDialog(tk.Toplevel):
         px = app.px
         self.title(f"Auto-tune {model.name}")
         self.configure(background=ui.BG)
-        ui.size_window(self, px, 920, 680, (800, 520))
-        self.transient(app)
+        ui.size_window(self, px, 980, 760, (860, 560))
         self.protocol("WM_DELETE_WINDOW", self.close)
 
-        box = ui.card(self, f"Find the fastest settings for {model.name}", px)
+        box = ui.card(self, f"Find the best settings for {model.name}", px)
         box.outer.pack(fill="both", expand=True, padx=px(12), pady=px(12))
         about = ttk.Label(box, style="Muted.TLabel", justify="left", text=(
-            "Does the ticked tests with real prompts, from top to bottom. Later tests build on the best earlier one. "
-            "Fast models take a few minutes, big ones 10 or more; avoid other heavy work meanwhile. The best "
+            "Does the ticked tests with real prompts, from top to bottom. The best is the one that takes the least time for a "
+            "typical turn: reading, then writing. Close results are tested again, and the winner is checked with a full "
+            "context. Fast models take a few minutes, big ones 20 or more; avoid other heavy work meanwhile. The best "
             "result becomes the recommendation. The settings in use change only if you apply it."))
         ui.wrap(about, box)
         about.pack(anchor="w")
-        self.options = TuneOptions(box, app, context or self.current.get("num_ctx") or 8192, model.context_length)
+        self.options = TuneOptions(box, app, context or app.need_of(model)[0], model.context_length,
+                                   app.use_of(model.name))
         self.options.pack(fill="x", pady=px(8))
         self.options.on_change(self._changed_options)
         bottom = ttk.Frame(box, style="Plain.TFrame")
@@ -116,6 +157,7 @@ class AutoTuneDialog(tk.Toplevel):
         for btn in (self.start_btn, self.stop_btn, self.save_btn):
             btn.pack(side="left", padx=(0, px(6)))
         ttk.Button(bottom, text="Close", command=self.close).pack(side="right")
+        ui.full_screen(self, bottom).pack(side="right", padx=px(6))
         self.message = ttk.Label(box, style="Card.TLabel", justify="left")
         ui.wrap(self.message, box)
         self.message.pack(side="bottom", anchor="w", pady=(px(8), 0))
@@ -132,14 +174,23 @@ class AutoTuneDialog(tk.Toplevel):
         self.view = "plan"
         self.last = ui.Table(holder, [
             ("why", "Test", 200, "w", True), ("settings", "Settings", 240, "w", True),
-            ("speed", "Tok/s", 80, "e", False), ("gpu", "On GPU", 80, "e", False),
+            ("speed", "Tok/s", 65, "e", False), ("read", "Reading", 70, "e", False),
+            ("turn", "Turn (s)", 70, "e", False), ("gpu", "On GPU", 70, "e", False),
             ("note", "Result", 130, "w", False)], px, height=6, on_select=self._picked)
-        self.plan = PlanBox(holder, app, self._steps, lambda: [model.name], self._picked, self._say)
+        self.plan = PlanBox(holder, app, self._steps, lambda: [model.name], self._picked, self._say,
+                            use_of=lambda _name: self.options.use)
         for view in (self.last, self.plan):
             view.grid(row=0, column=0, sticky="nsew")
         self.plan.show(model.name)
         self.show("plan")
         self._show_last()
+        if self.options.use == "pi":
+            app.pi_page.measure(self._measured)
+
+    def _measured(self):
+        """It is known now how much Pi needs."""
+        if self.winfo_exists():
+            self.options.explain()
 
     def _steps(self, _name, extra):
         try:
@@ -167,19 +218,20 @@ class AutoTuneDialog(tk.Toplevel):
         if not last or not last["trials"]:
             return
         self.tabs.pack(fill="x", pady=(0, self.app.px(6)), before=self.holder)
-        rows = []
+        rows, use = [], self.options.use
         for number, trial in enumerate(last["trials"]):
             note, tag = outcome(trial, last["options"])
             rows.append({
                 "id": str(number), "options": trial["options"], "tags": (tag,) if tag else (),
-                "sort": {"speed": trial["speed"], "gpu": trial["gpu_percent"]},
+                "sort": {"speed": trial["speed"], "gpu": trial["gpu_percent"], "read": trial["read_speed"],
+                         "turn": seconds(trial, use)},
                 "cells": {"why": trial["why"], "settings": tuning.describe(trial["options"]), "note": note,
-                          **numbers(trial["speed"], trial["gpu_percent"])}})
+                          **numbers(trial["speed"], trial["gpu_percent"], trial["read_speed"], seconds(trial, use))}})
         self.last.set_rows(rows)
         self.last.select(next((r["id"] for r in rows if r["options"] == last["options"]), "0"))
         rec = self.app.recommended.get(self.model.name)
         day = tuning.fmt_day(last["when"])
-        if not rec or rec.speed is None:
+        if not rec or not rec.counts:
             self._say(f"The saved results from {day} no longer count: the model, hardware or free GPU memory "
                       "has changed, so run it again.", ui.WARN)
         else:
@@ -216,7 +268,8 @@ class AutoTuneDialog(tk.Toplevel):
         self.stop_btn.configure(state="normal")
         self.started = time.monotonic()
         host, model, hw, current = app.host, self.model, app.hardware, dict(self.current)
-        chosen.update(self.plan.options(model.name))
+        chosen.update(self.plan.options(model.name), use=self.options.use)
+        app.set_need(model.name, self.options.use, context)
         self.plan.begin([model.name])
         self.show("plan")
 

@@ -145,6 +145,18 @@ def size_window(window, px, width: int, height: int, least: tuple[int, int]) -> 
     window.minsize(px(least[0]), px(least[1]))
 
 
+def full_screen(window, parent) -> ttk.Button:
+    """A button, and the F11 key, that make a window fill the screen and small again."""
+    def switch(_event=None):
+        on = not window.attributes("-fullscreen")
+        window.attributes("-fullscreen", on)
+        button.configure(text="Leave full screen" if on else "Full screen")
+        return "break"
+    button = ttk.Button(parent, text="Full screen", command=switch)
+    window.bind("<F11>", switch)
+    return button
+
+
 def button_width(root, label: str) -> int:
     """Width for a page button, in ttk's unit (digits), that fits its label in bold too."""
     fonts = (root.fonts["bold"], tkfont.nametofont("TkDefaultFont"))

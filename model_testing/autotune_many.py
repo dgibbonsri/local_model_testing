@@ -6,11 +6,12 @@ import time
 import tkinter as tk
 from tkinter import messagebox, ttk
 
-from . import tuning, ui
-from .autotune_dialog import merged, TuneOptions
+from . import pi_context, tuning, ui
+from .autotune_dialog import merged, show_need, TuneOptions
 from .autotune_plan import PlanBox
 from .metrics import fmt_duration, fmt_size_gb
 from .ollama_client import Cancelled
+from .uses import USES
 
 
 class AutoTuneManyDialog(tk.Toplevel):
@@ -19,6 +20,9 @@ class AutoTuneManyDialog(tk.Toplevel):
         self.app, self.host, self.models = app, app.host, list(app.models)
         self.too_big = {m.name for m in self.models
                         if tuning.fit_label(m.size_bytes, app.hardware) == "Too big"}
+        self.needs = {}    # model name -> (context, use) chosen in this window
+        self.typing = ""   # what is wrong with the context being typed
+        self.filling, self.shown_need = False, None
         self.chosen = self._untuned()
         self.status = {}   # model name -> (text, row tag) in this window
         self.found = {}    # model name -> best settings found in this window
@@ -28,26 +32,20 @@ class AutoTuneManyDialog(tk.Toplevel):
         self.title("Auto-tune several models")
         self.configure(background=ui.BG)
         ui.size_window(self, px, 980, 800, (880, 670))
-        self.transient(app)
         self.protocol("WM_DELETE_WINDOW", self.close)
 
-        box = ui.card(self, "Find the fastest settings for several models", px)
+        box = ui.card(self, "Find the best settings for several models", px)
         box.outer.pack(fill="both", expand=True, padx=px(12), pady=px(12))
         about = ttk.Label(box, style="Muted.TLabel", justify="left", text=(
-            "Tunes the ticked models one after another. Select a model to see and change its tests. Fast models "
-            "take a few minutes, big ones 10 or more; avoid other heavy work meanwhile. Each result is kept as soon "
+            "Tunes the ticked models one after another. Select a model to choose its use, context and tests. Fast models "
+            "take a few minutes, big ones 20 or more; avoid other heavy work meanwhile. Each result is kept as soon "
             "as its model is done and becomes the recommendation; your own settings change only if you choose so "
             "at the end."))
         ui.wrap(about, box)
         about.pack(anchor="w")
         self.options = TuneOptions(box, app, 8192)
         self.options.pack(fill="x", pady=px(8))
-        self.same = tk.BooleanVar(value=False)
-        same = ttk.Checkbutton(self.options.row, text="also for models with their own setting", variable=self.same)
-        same.pack(side="left")
-        self.options.inputs.append(same)
         self.options.on_change(self._changed_options)
-        self.same.trace_add("write", lambda *_: self._changed_options())
         row = ttk.Frame(box, style="Plain.TFrame")
         row.pack(fill="x", pady=(0, px(6)))
         ttk.Label(row, text="Models to tune", style="Head.TLabel").pack(side="left")
@@ -57,6 +55,7 @@ class AutoTuneManyDialog(tk.Toplevel):
         bottom = ttk.Frame(box, style="Plain.TFrame")
         bottom.pack(side="bottom", fill="x", pady=(px(8), 0))
         ttk.Button(bottom, text="Close", command=self.close).pack(side="right")
+        ui.full_screen(self, bottom).pack(side="right", padx=px(6))
         self.start_btn = ttk.Button(bottom, style="Accent.TButton", command=self.start)
         self.stop_btn = ttk.Button(bottom, text="Stop", style="Danger.TButton", command=self.stop)
         self.skip_btn = ttk.Button(bottom, text="Skip this model", command=self.skip)
@@ -67,25 +66,39 @@ class AutoTuneManyDialog(tk.Toplevel):
         tables = ttk.Frame(box, style="Plain.TFrame")
         tables.pack(fill="both", expand=True)
         tables.columnconfigure(0, weight=1)
-        for number in (0, 2):  # share the height
+        for number in (0, 3):  # share the height
             tables.rowconfigure(number, weight=1, uniform="table")
         self.table = ui.Table(tables, [
-            ("name", "Model", 170, "w", True),
-            ("size", "Size (GB)", 75, "e", False), ("context", "Context", 80, "e", False),
-            ("best", "Best settings", 205, "w", True), ("speed", "Tok/s", 70, "e", False),
-            ("status", "Status", 200, "w", True)], px, height=5, on_tick=self.toggle,
+            ("name", "Model", 155, "w", True),
+            ("size", "Size (GB)", 75, "e", False), ("use", "Used for", 115, "w", False),
+            ("context", "Context", 70, "e", False), ("best", "Best settings", 195, "w", True), ("speed", "Tok/s", 70, "e", False),
+            ("status", "Status", 175, "w", True)], px, height=5, on_tick=self.toggle,
             on_select=self._selected, tick_box_only=True)
         self.table.grid(row=0, column=0, sticky="nsew")
         row = ttk.Frame(tables, style="Plain.TFrame")
         row.grid(row=1, column=0, sticky="ew", pady=(px(8), px(4)))
         self.plan_title = ttk.Label(row, style="Head.TLabel")
         self.plan_title.pack(side="left")
+        ttk.Label(row, text="Used for", style="Card.TLabel").pack(side="left", padx=(px(16), px(6)))
+        self.use_box = ttk.Combobox(row, values=[u.name for u in USES.values()], width=15, state="readonly")
+        self.use_box.pack(side="left")
+        self.use_box.bind("<<ComboboxSelected>>", self._use_chosen)
+        ttk.Label(row, text="Context", style="Card.TLabel").pack(side="left", padx=(px(12), px(6)))
+        self.context = tk.StringVar()
+        self.context_box = ttk.Combobox(row, textvariable=self.context, values=list(tuning.CONTEXTS), width=8)
+        self.context_box.pack(side="left")
+        self.context_box.bind("<<ComboboxSelected>>", lambda e: e.widget.selection_clear())
+        self.context.trace_add("write", lambda *_: self._context_typed())
         self.every = tk.BooleanVar(value=False)
-        self.every_box = ttk.Checkbutton(row, text="change the tests of all ticked models", variable=self.every)
+        self.every_box = ttk.Checkbutton(row, text="change all ticked models", variable=self.every)
         self.every_box.pack(side="right")
-        self.plan = PlanBox(tables, app, self._steps, self._targets, self._draw, self._say, height=5)
-        self.plan.grid(row=2, column=0, sticky="nsew")
+        self.need_label = ttk.Label(tables, justify="left")
+        ui.wrap(self.need_label, tables)
+        self.need_label.grid(row=2, column=0, sticky="w", pady=(0, px(4)))
+        self.plan = PlanBox(tables, app, self._steps, self._targets, self._draw, self._say, height=5, use_of=lambda name: self._need(name)[1])
+        self.plan.grid(row=3, column=0, sticky="nsew")
         self._draw()
+        app.pi_page.measure(self._measured)
 
     def _known(self, name):
         """The recommendation, also if the model was removed while this window is open."""
@@ -94,11 +107,56 @@ class AutoTuneManyDialog(tk.Toplevel):
     def _untuned(self) -> set:
         """Models without a usable auto-tune result for the context they use, except those too big to run."""
         return {m.name for m in self.models if m.name not in self.too_big
-                and (not self._known(m.name).speed or self._other_context(m.name))}
+                and (not self._known(m.name).counts or self._other_context(m.name))}
+
+    def _need(self, name) -> tuple[int, str]:
+        """(context, use) to tune a model for."""
+        return self.needs.get(name) or next((self.app.need_of(m) for m in self.models if m.name == name), (8192, "chat"))
+
+    def _measured(self):
+        """It is known now how much Pi needs."""
+        if self.winfo_exists() and not self.busy:
+            self._show_need()
+            self._changed_options()
+
+    def _show_need(self):
+        """Fill in the use and context of the selected model, and explain them."""
+        size, use = self._need(self.plan.name)
+        self.filling = True
+        self.use_box.set(USES[use].name)
+        self.context.set(str(size))
+        self.filling, self.typing = False, ""
+        show_need(self.need_label, use, self.app.pi_page.usage, size)
+
+    def _use_chosen(self, _event):
+        self.use_box.selection_clear()
+        use = next(key for key, u in USES.items() if u.name == self.use_box.get())
+        for m in self.models:
+            if m.name in self._targets():
+                self.needs[m.name] = (pi_context.needed(use, self.app.pi_page.usage, limit=m.context_length), use)
+        self._show_need()
+        self._changed_options()
+
+    def _context_typed(self):
+        if self.filling or self.busy or not self.plan.name:
+            return
+        if self.typing:
+            self._say("")  # it may be right now
+        try:
+            size = tuning.clean({"num_ctx": self.context.get().replace(",", "")}).get("num_ctx")
+            self.typing = "" if size else "Choose or type the context, for example 24576."
+        except ValueError as e:
+            size, self.typing = None, str(e)
+        show_need(self.need_label, self._need(self.plan.name)[1], self.app.pi_page.usage, size or 0)
+        if size:
+            for m in self.models:
+                if m.name in self._targets():
+                    self.needs[m.name] = (min(size, m.context_length or size), self._need(m.name)[1])
+            self._changed_options()
 
     def _other_context(self, name) -> int | None:
-        """The context a tuned model uses, if auto-tune did not try it."""
-        size = (self.app.tuning.get(name) or {}).get("num_ctx")
+        """The context a tuned model needs, if auto-tune did not try it."""
+        size = self._need(name)[0]
         return size if size and size not in tuning.tested_sizes(self.app.measured.get(name)) else None
 
     def toggle(self, name):
@@ -115,6 +173,9 @@ class AutoTuneManyDialog(tk.Toplevel):
             name = self.table.selected()
             self.plan_title.configure(text=f"Tests for {name}" if name else "Tests")
             self.plan.show(name)
+            if name != self.shown_need:  # a redrawn list must not undo what is being typed
+                self.shown_need = name
+                self._show_need()
 
     def _targets(self) -> set:
         """Models whose tests a change applies to."""
@@ -128,9 +189,9 @@ class AutoTuneManyDialog(tk.Toplevel):
 
     def _job(self, model) -> tuple:
         """(context, the user's settings, options of tuning.plan) for a model. Raises ValueError."""
-        shared, options = self.options.read()
+        _none, options = self.options.read()
         current = dict(self.app.tuning.get(model.name) or {})
-        context = shared if self.same.get() else current.get("num_ctx") or shared
+        context = self._need(model.name)[0]
         return context, current, {**options, "up_to": options["up_to"] and max(options["up_to"], context)}
 
     def _steps(self, name, extra) -> list:
@@ -142,13 +203,12 @@ class AutoTuneManyDialog(tk.Toplevel):
         return tuning.plan(model, self.app.hardware, context, current, extra=extra, **options)
 
     def _context_of(self, model) -> str:
-        own = (self.app.tuning.get(model.name) or {}).get("num_ctx")
-        return str(own if own and not self.same.get() else self.options.context.get().strip())
+        return f"{self._need(model.name)[0]:,}"
 
     def _status_of(self, name) -> tuple:
         if name in self.status:
             return self.status[name]
-        if self._known(name).speed:
+        if self._known(name).counts:
             if self._other_context(name):
                 return f"Not tuned for {self._other_context(name):,}", ""
             return f"Tuned {tuning.fmt_day(self.app.measured[name]['when'])}", ""
@@ -164,7 +224,7 @@ class AutoTuneManyDialog(tk.Toplevel):
             rows.append({
                 "id": m.name, "on": on, "tags": (tag,) if tag else () if on else ("muted",),
                 "sort": {"size": m.size_bytes, "speed": rec.speed},
-                "cells": {"name": m.name, "size": fmt_size_gb(m.size_bytes),
+                "cells": {"name": m.name, "size": fmt_size_gb(m.size_bytes), "use": USES[self._need(m.name)[1]].name,
                           "context": self._context_of(m), "status": status,
                           "best": tuning.describe(rec.options) if rec.speed else "—",
                           "speed": f"{rec.speed:.1f}" if rec.speed else "—"}})
@@ -204,6 +264,9 @@ class AutoTuneManyDialog(tk.Toplevel):
         if problem:
             self._say(problem, ui.WARN)
             return
+        if self.typing:
+            self._say(self.typing, ui.ERR)
+            return
         empty = [m.name for m in self.models if m.name in self.chosen and self.plan.steps(m.name)
                  and not self.plan.ticked(m.name)]
         if empty:
@@ -216,8 +279,10 @@ class AutoTuneManyDialog(tk.Toplevel):
             return
         if not jobs:
             return
-        jobs = [(m, context, current, {**options, **self.plan.options(m.name)})
+        jobs = [(m, context, current, {**options, **self.plan.options(m.name), "use": self._need(m.name)[1]})
                 for m, context, current, options in jobs]
+        for m, context, *_ in jobs:
+            app.set_need(m.name, self._need(m.name)[1], context)
         self.busy = True
         self.stop_event.clear()
         self.skip_event.clear()
@@ -226,7 +291,8 @@ class AutoTuneManyDialog(tk.Toplevel):
         self.stop_btn.configure(state="normal")
         self.skip_btn.configure(state="normal")
         self.status = {m.name: ("Waiting", "") for m, *_ in jobs}
-        self.every_box.configure(state="disabled")
+        for widget in (self.every_box, self.use_box, self.context_box):
+            widget.configure(state="disabled")
         self.plan.begin([m.name for m, *_ in jobs])
         self._draw()
         threading.Thread(target=self._work, args=(jobs, self.host, app.hardware), daemon=True).start()
@@ -299,7 +365,8 @@ class AutoTuneManyDialog(tk.Toplevel):
             self.app.notify(text, "info")
             return
         self.options.enable(True)
-        self.every_box.configure(state="normal")
+        for widget, state in ((self.every_box, "normal"), (self.use_box, "readonly"), (self.context_box, "normal")):
+            widget.configure(state=state)
         self.plan.end()
         self._draw()
         self._say(text, ui.OK if done == total else ui.WARN)

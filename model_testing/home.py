@@ -8,6 +8,7 @@ from typing import NamedTuple
 
 from . import tuning
 from .ollama_client import too_old
+from .uses import ranking, seconds, USES
 
 FIXABLE = FAILED, OTHERS, SLOWER = "Failed when tested", "Not the tuned settings", "Can be faster"
 CLOSE = 0.97  # within 3% counts as equally fast, as in auto-tune
@@ -20,10 +21,17 @@ class Status(NamedTuple):
     speed: float | None = None  # measured with exactly the settings in use
 
 
-def model_status(used: dict | None, measured: dict | None, still_counts: bool) -> Status:
-    """How well the settings in use were tested. `still_counts`: is the auto-tune result not outdated?"""
+def model_status(used: dict | None, measured: dict | None, still_counts: bool, use: str | None = None,
+                 need: int | None = None) -> Status:
+    """How well the settings in use were tested. `still_counts`: is the auto-tune result not outdated?
+
+    `use` is a key of USES and `need` the context it takes.
+    """
     if used is None:
         return Status("Unknown", "muted", "Ollama did not say which settings this model has.")
+    if need and used.get("num_ctx") and used["num_ctx"] < need:
+        return Status("Too little context", "warn", f"{USES[use].name} needs {need:,} and this model has "
+                                                    f"{used['num_ctx']:,}, so long chats and files get cut off.")
     if not measured:
         return Status("Not tuned", "warn", "No settings were measured for this model yet. Auto-tune finds the fastest.")
     if not still_counts:
@@ -33,23 +41,27 @@ def model_status(used: dict | None, measured: dict | None, still_counts: bool) -
     trial = next((t for t in measured["trials"] if t["options"] == used), None)
     if trial and not trial["speed"]:
         return Status(FAILED, "error", "These settings did not work during auto-tune.")
-    best = tuning.tested_sizes(measured).get(size)
+    best = tuning.tested_sizes(measured, use).get(size)
     if not best:
         return Status("Context not tested", "warn", (f"Auto-tune did not try a context of {size:,}" if size else
                       "The context is not known") + ", so the best settings for it are not known.")
-    fastest = f"{tuning.describe(best['options'])} was the fastest with this context, at {best['speed']:.1f} tok/s"
+    rank, turn = ranking(measured["trials"], use), seconds(best, use)
+    fastest = (f"{tuning.describe(best['options'])} was the fastest with this context, at {best['speed']:.1f} tok/s"
+               + (f" and {turn:.0f} s for a typical turn" if turn else ""))
     if not trial:
         return Status(OTHERS, "warn", f"These exact settings were not tested. {fastest}.")
-    if trial["speed"] < CLOSE * best["speed"]:
-        return Status(SLOWER, "warn", f"{fastest}; these settings reached {trial['speed']:.1f}.", trial["speed"])
+    if rank(trial) < CLOSE * rank(best):
+        mine = seconds(trial, use)
+        return Status(SLOWER, "warn", f"{fastest}; these settings reached {trial['speed']:.1f}" + (
+            f" and take {mine:.0f} s." if turn and mine else "."), trial["speed"])
     return Status("✓ Optimised", "best", "The fastest that auto-tune found with this context.", trial["speed"])
 
 
-def fastest(used: dict | None, measured: dict | None, still_counts: bool) -> dict | None:
+def fastest(used: dict | None, measured: dict | None, still_counts: bool, use: str | None = None) -> dict | None:
     """Measured settings that beat the ones in use with the same context, or None."""
-    if model_status(used, measured, still_counts).text not in FIXABLE:
+    if model_status(used, measured, still_counts, use).text not in FIXABLE:
         return None
-    best = tuning.tested_sizes(measured).get(used.get("num_ctx"))
+    best = tuning.tested_sizes(measured, use).get(used.get("num_ctx"))
     return best and best["options"]
 
 
@@ -110,7 +122,7 @@ def attention(found_apps: list[App], connected: bool | None, models: int, untune
     if not connected:
         return "Ollama is not answering. Start it, then try again.", "Try again", "refresh"
     if not models:
-        return "No models are installed yet.", "Add a model", "add"
+        return "No models are installed yet.", "Set up a model…", "add"
     if pi_short:
         return (f"Pi may send {_count(pi_short, 'model')} more than Ollama reads, so the rest is lost.",
                 "Fix in Pi", "pi:models")

@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from model_testing.ollama_client import Cancelled, list_models
+from model_testing.ollama_client import Cancelled, list_models, OllamaError, used_by_others
 from model_testing.report import write_reports
 from model_testing.tuning import (
     autotune, clean, describe, fit_note, Hardware, load_measured, measurement, recommend, recommend_all,
@@ -65,6 +65,27 @@ class Recommend(unittest.TestCase):
             self.assertIsNone(ask().speed)
             self.assertIn("ran out of GPU memory", ask().reason)
 
+    def test_recommendation_has_the_context_that_is_needed(self):
+        def trial(speed, read, **options):
+            return {"why": "x", "options": options, "speed": speed, "read_speed": read, "gpu_percent": 9.0, "error": None}
+        trials = [trial(20, 100, num_ctx=8192, num_thread=8), trial(18, 400, num_ctx=8192, num_thread=10),
+                  trial(9, 90, num_ctx=32768, num_thread=8)]
+        m = measurement({"best": trials[0], "trials": trials, "use": "chat"}, 10**10, HW)
+        with tempfile.TemporaryDirectory() as out:
+            def ask(need, use, measured={"m": m}, size=10**10):
+                return recommend_all([("m", size, 262144)], HW, out, measured, needs={"m": (need, use)})["m"]
+            self.assertEqual(ask(8192, "pi").options["num_thread"], 10)
+            self.assertEqual(ask(32768, "long").options, {"num_ctx": 32768, "num_thread": 8})
+            self.assertIsNone(ask(24576, "pi").speed)  # 32,768 was timed, but was much slower than 8,192
+            free = {**m, "trials": [trial(20, 400, num_ctx=8192, num_thread=8), trial(20, 400, num_ctx=32768, num_thread=8)]}
+            self.assertEqual(ask(24576, "pi", {"m": free}).options["num_ctx"], 32768)
+            more = ask(65536, "pi")
+            self.assertEqual((more.options, more.speed, more.counts), ({"num_ctx": 65536, "num_thread": 8}, None, True))
+            self.assertIn("Not tuned yet for the 65,536", more.reason)
+            self.assertEqual(ask(24576, "pi", {}).options, {"num_ctx": 24576, "num_thread": 8})
+            self.assertEqual(ask(24576, "pi", {}, 2 * 10**9).options, {"num_ctx": 24576, "num_gpu": 99})
+            self.assertNotIn("num_gpu", ask(24576, "pi", {}, 3300 * 10**6).options)  # fits at 8K, not at 24K
+
     def test_reports_show_the_auto_tune_result(self):
         trial = {"why": "x", "options": {"num_ctx": 4096}, "speed": 9.0, "gpu_percent": None, "error": None}
         m = measurement({"best": trial, "trials": [trial]}, 10**9, HW)
@@ -102,8 +123,9 @@ class Recommend(unittest.TestCase):
 
 
 class AutoTune(unittest.TestCase):
-    def tune(self, speed, vram=lambda o: 0, current=None, **kw):
+    def tune(self, speed, vram=lambda o: 0, current=None, reads=None, tokens=None, **kw):
         with FakeOllama(speed, vram) as fake:
+            fake.reads, fake.tokens = reads or fake.reads, tokens or fake.tokens
             return autotune(fake.host, list_models(fake.host)[0], HW, 8192, current, **kw)
 
     def test_picks_fastest_threads_on_a_split_model(self):
@@ -166,8 +188,9 @@ class AutoTune(unittest.TestCase):
     def test_the_plan_is_what_is_done(self):
         model = mock.Mock(size_bytes=10**9, context_length=131072)
         ids = [s.id for s in plan(model, HW, 8192, {"num_ctx": 8192, "num_gpu": 99}, up_to=16384)]
-        self.assertEqual(ids, ["own", "auto", "more", "gpu:0", "threads:10", "threads:8", "threads:6",
-                               "ctx:12288", "share:12288", "ctx:16384", "share:16384"])
+        self.assertEqual(ids, ["own", "auto", "more", "gpu:0", "threads:10", "threads:8", "threads:6", "both",
+                               "ctx:12288", "share:12288", "ctx:16384", "share:16384",
+                               "again:1", "again:2", "full:1", "full:2"])
         ids, seen = [s.id for s in plan(model, HW, 8192)], []
         self.tune(lambda o: 10, lambda o: 5 * 10**8, on_step=lambda i, state, detail: seen.append((i, state)))
         self.assertEqual([i for i, state in seen if state != "running"], ids)
@@ -213,6 +236,68 @@ class AutoTune(unittest.TestCase):
             autotune(fake.host, list_models(fake.host)[0], HW, 8192, up_to=0)
             self.assertEqual({r["options"]["num_gpu"] for r in fake.requests}, {-1, 99, 0} - {0} | (
                 {0} if any(r["options"]["num_gpu"] == 0 for r in fake.requests) else set()))
+
+    def test_the_use_decides_whether_reading_or_writing_counts(self):
+        def speed(o):
+            return 20 if o.get("num_thread") == 8 else 18 if o.get("num_thread") == 10 else 10
+        def reads(o):
+            return 400 if o.get("num_thread") == 10 else 100
+        best = {use: self.tune(speed, reads=reads, use=use, up_to=0)["best"]["options"]["num_thread"]
+                for use in ("chat", "pi", "long")}
+        self.assertEqual(best, {"chat": 10, "pi": 10, "long": 10})  # 23 s against 25 s even for a chat
+        self.assertEqual(self.tune(speed, reads=lambda o: 1000, use="pi", up_to=0)["best"]["options"]["num_thread"], 8)
+        self.assertEqual(self.tune(speed, reads=reads, up_to=0)["best"]["options"]["num_thread"], 8)  # writing only
+
+    def test_more_layers_are_tried_with_the_best_threads(self):
+        def speed(o):
+            return 10 + (1 if o.get("num_gpu", 0) > 0 else 0) + (6 if o.get("num_thread") == 10 else 0)
+        mine = {"num_ctx": 8192, "num_thread": 8}  # faster than the test with more layers, so threads build on it
+        result = self.tune(lambda o: speed(o) + (3 if o.get("num_thread") == 8 else 0), lambda o: 10**8, current=mine, up_to=0)
+        best = result["best"]["options"]
+        self.assertEqual((best["num_thread"], best.get("num_gpu", 0) > 0), (10, True))
+
+    def test_close_results_are_tested_again(self):
+        seen, calls = {}, []
+        def speed(o):
+            if o.get("num_thread") == 8:
+                calls.append(1)
+                return 21 if len(calls) <= 5 else 11  # lucky at first
+            return 20 if o.get("num_thread") == 10 else 5
+        result = self.tune(speed, up_to=0, on_step=lambda i, state, detail: seen.update({i: (state, detail)}))
+        self.assertEqual((seen["again:1"][0], seen["again:2"][0]), ("done", "done"))
+        self.assertEqual(result["best"]["options"]["num_thread"], 10)
+        self.assertEqual({t["options"].get("num_thread"): t["runs"] for t in result["trials"]}, {None: 1, 10: 2, 8: 2, 6: 1})
+        self.tune(lambda o: 20 if o.get("num_thread") == 10 else 5, up_to=0,
+                  on_step=lambda i, state, detail: seen.update({i: (state, detail)}))
+        self.assertEqual(seen["again:1"], ("skipped", "no other comes close"))
+
+    def test_settings_that_fail_with_a_full_context_are_dropped(self):
+        seen = {}
+        def tokens(prompt):
+            return max(1, len(prompt) // 4)
+        def speed(o):
+            if o["num_predict"] in (300, 1000) and o.get("num_gpu") == 99:
+                raise ValueError("out of memory")
+            return 40 if o.get("num_gpu") == 99 else 20
+        result = self.tune(speed, lambda o: 10**8 if o.get("num_gpu") else 0, tokens=tokens, up_to=0,
+                           on_step=lambda i, state, detail: seen.update({i: (state, detail)}))
+        self.assertNotIn("num_gpu", result["best"]["options"])
+        self.assertIn("with a full context", next(t for t in result["trials"] if t["options"].get("num_gpu") == 99)["error"])
+        self.assertIn("Out of memory", seen["full:1"][1]["status"])
+        self.assertEqual((seen["full:2"][0], len(result["full"])), ("done", 2))
+        self.assertIsNone(result["full"][1]["error"])
+
+    def test_stops_when_another_program_uses_ollama(self):
+        idle = {"tiny:1b": {"context_length": 8192, "expires": "1"}, "chat:7b": {"context_length": 4096, "expires": "1"}}
+        for after, busy in ((idle, False), ({}, False), ({"chat:7b": idle["chat:7b"]}, True),
+                            ({**idle, "tiny:1b": {"context_length": 24576, "expires": "2"}}, True),
+                            ({**idle, "chat:7b": {"context_length": 4096, "expires": "2"}}, True)):
+            self.assertEqual(used_by_others("tiny:1b", 8192, idle, after), busy)
+        with FakeOllama() as fake:
+            model = list_models(fake.host)[0]
+            with mock.patch("model_testing.tuning.loaded_models", side_effect=[{}, {"chat:7b": idle["chat:7b"]}]):
+                with self.assertRaisesRegex(OllamaError, "Another program used Ollama"):
+                    autotune(fake.host, model, HW, 8192)
 
     def test_nothing_works(self):
         def fail(o):

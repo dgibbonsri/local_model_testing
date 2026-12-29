@@ -59,7 +59,8 @@ python -m model_testing [--host URL] [--runs N] [--timeout SEC]
   renaming the result. Needs no admin rights and gives the same model ID as online.
 - `model_testing/tuning.py` — hardware detection and recommendations: the
   auto-tune result if it still applies to this model and hardware, or else an estimate. Also
-  auto-tune, the search for the fastest settings: `plan` lists the tests and `autotune` does them.
+  auto-tune, the search for the fastest settings: `plan` lists the tests and `autotune` does them,
+  repeats close results and checks the winner with a full context.
 - `model_testing/autotune_plan.py` — the table of planned tests, their changes and progress, used by both auto-tune windows
   (`autotune_dialog.py` for one model, `autotune_many.py` for several).
 - `model_testing/full_context.py` — fills a model's context and judges the result; `full_context_dialog.py` is its window
@@ -77,11 +78,15 @@ python -m model_testing [--host URL] [--runs N] [--timeout SEC]
   GitHub, copies to and from the offline folder.
 - `model_testing/applied.py` — stores settings in models and gives Pi the same context, remembers what was there, and
   undoes it. Ollama is the only place where settings are kept. `apply_dialog.py` asks first where needed.
+- `model_testing/uses.py` — what a model is used for: the context it needs, and how much a typical turn reads and writes, which
+  turns reading and writing speed into one time to compare settings by.
 - `model_testing/why.py` — the reason for each recommended setting and what it is based on: measured, estimated or from
   the model. Compares only tests that differ in one setting. `why_dialog.py` shows all of it for one model.
 - `model_testing/home.py` — what the Home page says: the settings each model really has in Ollama against what auto-tune
   measured, the state of the needed programs, and the most useful thing to do next. `home_page.py` shows it.
-- `launcher.py`, `ui.py`, `models_page.py`, `pi_page.py`, `pi_dialogs.py`, `skills_page.py`, `autotune_dialog.py`, `autotune_many.py`, `autotune_plan.py`, `full_context_dialog.py`, `max_context_dialog.py` — desktop app.
+- `model_testing/guided.py` — guided setup: which models suit a use, which steps are needed, and doing them in order.
+  `guided_dialog.py` is its window; the steps use the same functions as the other pages, so results are kept and can be undone.
+- `launcher.py`, `ui.py`, `models_page.py`, `pi_page.py`, `pi_dialogs.py`, `skills_page.py` and the other `*_dialog.py` files — desktop app.
 - `tests/` — unit tests with a fake Ollama server.
 - `model_testing/metrics.py` — aggregation, noise threshold and best model per job.
 - `model_testing/report.py` — saves, loads and deletes `results.json`.

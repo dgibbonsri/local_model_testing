@@ -17,11 +17,12 @@ from tkinter import messagebox, simpledialog, ttk
 ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
 
-from model_testing import applied, catalog, full_context, programs, tuning, ui, why
+from model_testing import applied, catalog, full_context, pi_context, programs, tuning, ui, why
 from model_testing.apply_dialog import ApplyDialog
 from model_testing.autotune_dialog import AutoTuneDialog
 from model_testing.autotune_many import AutoTuneManyDialog
 from model_testing.full_context_dialog import FullContextDialog
+from model_testing.guided_dialog import GuidedDialog
 from model_testing.home_page import HomePage
 from model_testing.max_context_dialog import MaxContextDialog
 from model_testing.metrics import (
@@ -35,6 +36,7 @@ from model_testing.report import (
     benchmark_time, delete_report, list_reports, load_report, save_note, write_reports)
 from model_testing.runner import count_steps, run_model
 from model_testing.server_settings import collect_ollama_settings, command_note, setting_commands
+from model_testing.uses import turn_text, USES
 from model_testing.why_dialog import WhyDialog
 
 DEFAULT_HOST = "http://localhost:11434"
@@ -113,6 +115,7 @@ class LauncherApp(tk.Tk):
         self.refresh_models()
         self.models_page.look_for_programs(online=False)
         self.protocol("WM_DELETE_WINDOW", self.quit_app)
+        self.bind("<F11>", lambda _e: self.attributes("-fullscreen", not self.attributes("-fullscreen")))
         self.bind("<F5>", lambda _e: self.refresh_models())
         self.bind("<Control-Return>", lambda _e: self.start_run())
         self._poll_events()
@@ -888,8 +891,16 @@ class LauncherApp(tk.Tk):
         px = self.px
         edit = ui.card(view, px=px)
         edit.outer.pack(side="bottom", fill="x", pady=(px(10), 0))
-        self.edit_title = ttk.Label(edit, text="", style="Head.TLabel")
-        self.edit_title.grid(row=0, column=0, columnspan=3, sticky="w")
+        row = ttk.Frame(edit, style="Plain.TFrame")
+        row.grid(row=0, column=0, columnspan=3, sticky="ew")
+        self.edit_title = ttk.Label(row, text="", style="Head.TLabel")
+        self.edit_title.pack(side="left")
+        self.use_box = ttk.Combobox(row, values=[u.name for u in USES.values()], width=15, state="readonly")
+        self.use_box.bind("<<ComboboxSelected>>", self._use_chosen)
+        self.use_box.pack(side="right")
+        ttk.Label(row, text="Used for", style="Card.TLabel").pack(side="right", padx=px(8))
+        self.use_about = ttk.Label(row, style="Muted.TLabel", font=self.fonts["small"])
+        self.use_about.pack(side="right", padx=px(8))
         self.edit_reason = ttk.Label(edit, text="", style="Muted.TLabel", justify="left")
         ui.wrap(self.edit_reason, edit)
         self.edit_reason.grid(row=1, column=0, columnspan=3, sticky="w", pady=(px(2), px(8)))
@@ -933,10 +944,10 @@ class LauncherApp(tk.Tk):
         self.full_btn = ttk.Button(top, text="Test full context…", command=lambda: self.open_full_context(self.tuning_table.selected()))
         self.tuning_table = ui.Table(table, [
             ("name", "Model", 165, "w", True),
-            ("good", "Good for", 115, "w", False), ("can", "Can do", 190, "w", False),
+            ("use", "Used for", 115, "w", False), ("good", "Good for", 115, "w", False), ("can", "Can do", 190, "w", False),
             ("mine", "In use", 160, "w", True), ("rec", "Recommended", 160, "w", True),
             ("basis", "Based on", 145, "w", False)],
-            px, height=5, on_select=self._show_tuning, drop=("can",))
+            px, height=5, on_select=self._show_tuning, drop=("can", "good"))
         self.tuning_table.pack(fill="both", expand=True)
 
     def _build_server(self, view):
@@ -1030,7 +1041,8 @@ class LauncherApp(tk.Tk):
         local = tuning.is_local(self.host)
         self.recommended = tuning.recommend_all(
             [(m.name, m.size_bytes, m.context_length) for m in self.models],
-            self.hardware, self.out_dir, self.measured) if local else {
+            self.hardware, self.out_dir, self.measured,
+            needs={m.name: self.need_of(m) for m in self.models}) if local else {
             m.name: tuning.Recommendation(
                 {}, "No recommendation: Ollama is running on another computer.")
             for m in self.models}
@@ -1043,7 +1055,7 @@ class LauncherApp(tk.Tk):
                 "rec": "✓ same" if rec and mine == rec else tuning.describe(rec) if rec else "—",
                 "basis": (f"Measured, {advice.speed:.1f} tok/s" if advice.speed
                           else "Estimate" if rec else "—"),
-                "good": catalog.good_for(m.name),
+                "use": USES[self.use_of(m.name)].name, "good": catalog.good_for(m.name),
                 "can": catalog.can_do(m.name, m.capabilities)}})
         self.tuning_table.set_rows(rows)
         differs = any(rec.options and rec.options != (self.tuning.get(name) or {})
@@ -1071,6 +1083,8 @@ class LauncherApp(tk.Tk):
             self.typed_from = self._typed()
         rec = self.recommended.get(name, NO_RECOMMENDATION)
         self.edit_title.configure(text=name or "No models found")
+        self.use_box.set(USES[self.use_of(name)].name if name else "")
+        self.use_about.configure(text=turn_text(self.use_of(name)) if name else "")
         self.edit_reason.configure(
             text=f"Recommended: {tuning.describe(rec.options)}. {rec.reason}{self._full_note(name)}" if name else "")
         self._draw_tuning_buttons()
@@ -1125,7 +1139,59 @@ class LauncherApp(tk.Tk):
         page = self.pi_page
         return why.reasons(self.tuning.get(model.name), self.recommended.get(model.name, NO_RECOMMENDATION),
                            self.measured.get(model.name), self.hardware, model.size_bytes, model.context_length,
-                           page.usage, model.name in page.in_pi)
+                           page.usage, model.name in page.in_pi, self.use_of(model.name))
+
+    def _chosen(self, what: str) -> dict:
+        """The "uses" or "contexts" the user chose, by model name."""
+        saved = self.models_page.settings.get(what)
+        return saved if isinstance(saved, dict) else {}
+
+    def use_of(self, name) -> str:
+        """What a model is used for: a key of USES. Unless chosen, Pi if it has the model."""
+        chosen = self._chosen("uses").get(name)
+        return chosen if chosen in USES else "pi" if name in self.pi_page.in_pi else "chat"
+
+    def need_of(self, model) -> tuple[int, str]:
+        """(context a model needs, its use). Until a use is chosen, or while Pi's needs are not known, the context it has now is kept.
+        A context chosen for auto-tune comes first."""
+        use, chosen = self.use_of(model.name), self._chosen("uses").get(model.name)
+        size = self._chosen("contexts").get(model.name)
+        if isinstance(size, int) and size > 0:
+            return min(size, model.context_length or size), use
+        known = chosen and (use != "pi" or self.pi_page.usage)
+        now = None if known else (self.tuning.get(model.name) or {}).get("num_ctx")
+        return pi_context.needed(use, self.pi_page.usage, now, model.context_length), use
+
+    def set_use(self, name, use):
+        if use != self.use_of(name):
+            self.models_page._save_setting("uses", {**self._chosen("uses"), name: use})
+            self._forget_contexts([name])  # it was meant for the other use
+            self.needs_changed()
+            if use == "pi":
+                self.pi_page.measure()
+
+    def _forget_contexts(self, names):
+        kept = {name: size for name, size in self._chosen("contexts").items() if name not in names}
+        if kept != self._chosen("contexts"):
+            self.models_page._save_setting("contexts", kept)
+
+    def set_need(self, name, use, context):
+        """Remember what a model should be tuned for."""
+        self.set_use(name, use)
+        model = next((m for m in self.models if m.name == name), None)
+        if model and self.need_of(model)[0] != context:
+            self.models_page._save_setting("contexts", {**self._chosen("contexts"), name: context})
+            self.needs_changed()
+
+    def needs_changed(self):
+        """Recommend again, because a model has another use or it is known now what Pi needs."""
+        self._refresh_tuning(reread=False)
+
+    def _use_chosen(self, _event):
+        name = self.tuning_table.selected()
+        self.use_box.selection_clear()
+        if name:
+            self.set_use(name, next(key for key, use in USES.items() if use.name == self.use_box.get()))
 
     def description(self, name, then) -> dict | None:
         """What Ollama says about a model. If that is not known yet, None, and then() follows once it is."""
@@ -1164,6 +1230,7 @@ class LauncherApp(tk.Tk):
         self.shown = {key: value for key, value in self.shown.items() if key[2] not in changes}  # ask again
         if self.edited in changes:
             self.edited = None  # fill the fields again
+        self._forget_contexts([name for name in changes if used[name].get("num_ctx") != self._chosen("contexts").get(name)])
         self.pi_page.used = used
         self.set_in_use(used)
 
@@ -1255,6 +1322,10 @@ class LauncherApp(tk.Tk):
         self.measured[model.name] = tuning.measurement(result, model.size_bytes, self.hardware)
         try:
             tuning.save_measured(self.measured_path, self.measured)
+            for checked in result.get("full") or ():
+                full_context.add(self.full_results, model.name, checked)
+            if result.get("full"):
+                full_context.save(self.full_path, self.full_results)
         except OSError as e:
             self.notify(f"Could not save the auto-tune result. {e}", "error")
         self._refresh_tuning()
@@ -1304,6 +1375,13 @@ class LauncherApp(tk.Tk):
             return
         self.pi_page.measure()
         AutoTuneDialog(self, model, context)
+
+    def open_setup(self):
+        problem = self.busy_reason()
+        if problem:
+            self.notify(problem, "warn")
+        else:
+            GuidedDialog(self)
 
     def open_autotune_many(self):
         problem = self.busy_reason()

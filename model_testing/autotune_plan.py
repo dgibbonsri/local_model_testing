@@ -5,6 +5,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from . import tuning, ui
+from .uses import seconds
 
 KINDS = {"CPU threads": "num_thread", "GPU layers": "num_gpu"}
 
@@ -17,9 +18,10 @@ class PlanBox(ttk.Frame):
     a problem.
     """
 
-    def __init__(self, parent, app, plan_of, targets, changed, say, height=6):
+    def __init__(self, parent, app, plan_of, targets, changed, say, height=6, use_of=lambda name: None):
         super().__init__(parent, style="Plain.TFrame")
         self.app, self.plan_of, self.targets, self.changed, self.say = app, plan_of, targets, changed, say
+        self.use_of = use_of  # model name -> what it is used for, which decides the time of a turn
         self.name, self.busy = None, False
         self.left_out = {}  # model name -> ids of the steps not to do
         self.extra = {}     # model name -> [(option, value)] added by the user
@@ -46,9 +48,10 @@ class PlanBox(ttk.Frame):
         self.value_box.bind("<Return>", lambda _e: self.add())
         self._kind_chosen()
         self.table = ui.Table(self, [
-            ("why", "Test", 180, "w", True), ("settings", "Settings", 265, "w", True),
-            ("speed", "Tok/s", 65, "e", False), ("gpu", "On GPU", 70, "e", False),
-            ("status", "Status", 245, "w", True)], px, height=height, on_select=changed,
+            ("why", "Test", 165, "w", True), ("settings", "Settings", 240, "w", True),
+            ("speed", "Tok/s", 60, "e", False), ("read", "Reading", 65, "e", False),
+            ("turn", "Turn (s)", 65, "e", False), ("gpu", "On GPU", 65, "e", False),
+            ("status", "Status", 215, "w", True)], px, height=height, on_select=changed,
             on_tick=self.toggle, tick_box_only=True)
         self.table.pack(fill="both", expand=True)
 
@@ -189,7 +192,8 @@ class PlanBox(ttk.Frame):
     def _row(self, step):
         on = step.id not in self.left_out.get(self.name, ())
         state, detail = self.progress.get(self.name, {}).get(step.id, ("", None))
-        settings, status, tag, speed, gpu = step.text(), "", "" if on else "muted", None, None
+        settings, status, tag = step.text(), "", "" if on else "muted"
+        speed = gpu = read = turn = None
         if state == "running":
             settings, status, tag = tuning.describe(detail), "Testing…", "active"
         elif state == "skipped":
@@ -198,13 +202,14 @@ class PlanBox(ttk.Frame):
             status, tag = "Not tested", "muted"
         elif state == "done":
             settings, speed, gpu = tuning.describe(detail["options"]), detail["speed"], detail["gpu_percent"]
+            read, turn = detail.get("read_speed"), seconds(detail, self.use_of(self.name))
             status, tag = outcome(detail, self.best.get(self.name))
         elif not on:
             status = "Left out"
         elif self.name in self.fixed:
             status = "Waiting"
-        return {"id": step.id, "on": on, "tags": (tag,) if tag else (), "sort": {"speed": speed, "gpu": gpu},
-                "cells": {"why": step.why, "settings": settings, "status": status, **numbers(speed, gpu)}}
+        return {"id": step.id, "on": on, "tags": (tag,) if tag else (), "sort": {"speed": speed, "gpu": gpu, "read": read, "turn": turn},
+                "cells": {"why": step.why, "settings": settings, "status": status, **numbers(speed, gpu, read, turn)}}
 
     def draw(self):
         if not self.winfo_exists():
@@ -217,12 +222,15 @@ class PlanBox(ttk.Frame):
         ui.show_buttons([self.reset_btn], {self.reset_btn} if altered else set(), side="left")
 
 
-def numbers(speed, gpu) -> dict:
-    return {"speed": f"{speed:.1f}" if speed else "—", "gpu": f"{gpu:.0f}%" if gpu is not None else "—"}
+def numbers(speed, gpu, read=None, turn=None) -> dict:
+    return {"read": f"{read:,.0f}" if read else "—", "turn": f"{turn:.1f}" if turn else "—",
+            "speed": f"{speed:.1f}" if speed else "—", "gpu": f"{gpu:.0f}%" if gpu is not None else "—"}
 
 
 def outcome(trial, best) -> tuple[str, str]:
     """(status, row tag) of a finished test."""
+    if trial.get("status"):  # a check with a full context
+        return trial["status"], trial["tag"]
     if trial["error"]:
         return "Out of memory" if "out of memory" in trial["error"].lower() else "Failed", "error"
     return ("Best choice", "best") if trial["options"] == best else ("Done", "")

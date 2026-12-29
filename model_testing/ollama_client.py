@@ -233,8 +233,20 @@ def loaded_models(host: str, file_sizes: dict[str, int]) -> dict[str, dict]:
         # Even with every layer on the GPU, a small part of the file stays off it.
         if not (vram >= 0.99 * size and vram >= 0.85 * file_bytes):
             size = max(size, file_bytes)
-        found[name] = {"size_bytes": size, "vram_bytes": vram, "context_length": m.get("context_length")}
+        found[name] = {"size_bytes": size, "vram_bytes": vram, "context_length": m.get("context_length"),
+                       "expires": m.get("expires_at")}  # moves each time the model is used
     return found
+
+
+def used_by_others(name: str, context: int | None, before: dict[str, dict], after: dict[str, dict]) -> bool:
+    """Did another program use Ollama while `name` was tested? Goes by loaded_models() before and after the test."""
+    mine = after.get(name)
+    if after and not mine:
+        return True  # it made room for another model
+    if mine and context and (mine["context_length"] or 0) > context:
+        return True  # loaded again with other settings
+    return any(model != name and (model not in before or before[model]["expires"] != info["expires"])
+               for model, info in after.items())
 
 
 def block_count(host: str, name: str) -> int | None:

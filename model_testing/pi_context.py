@@ -12,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import pi
 from .tuning import CONTEXTS
+from .uses import USES
 
 CHARS_PER_TOKEN = 3.7   # measured with Qwen 3.5: within a few percent of the real count
 ROOM = 8192             # tokens the chat itself should have at least: a few files and replies
@@ -41,6 +42,33 @@ def suggest(usage: Usage | None, tuned: int | None, limit: int | None) -> int:
     if tuned and tuned >= (usage.total + ROOM if usage else size):
         size = tuned
     return min(size, limit or size)
+
+
+def needed(use: str, usage: Usage | None, in_use: int | None = None, limit: int | None = None) -> int:
+    """The context a model needs for its use. `in_use`: the size it has, if it should not get less than that."""
+    size = smallest(usage) if use == "pi" else USES[use].context
+    size = max(size, in_use or 0)
+    return min(size, limit or size)
+
+
+def explain(use: str, usage: Usage | None, size: int) -> tuple[str, bool]:
+    """(why a model with this use needs its context and what this size means, is it too small?)"""
+    least = needed(use, usage)
+    if use == "pi" and usage:
+        text = (f"Your Pi sends about {usage.total:,} tokens before you type. Files and replies need at least {ROOM:,} more, "
+                f"so {least:,} is the smallest common size that works.")
+    elif use == "pi":
+        text = f"What your Pi sends before you type was not measured yet, so {least:,} is a guess."
+    else:
+        text = (f"{USES[use].name} needs about {least:,} tokens, which is {_pages(least)}: "
+                + ("a normal conversation." if use == "chat" else "a long document and questions about it."))
+    if size < least:
+        return f"{text} {size:,} is less, so text will be cut off.", True
+    return text + (f" {size:,} ({_pages(size)}) leaves more room, but takes more memory." if size > least else ""), False
+
+
+def _pages(tokens: int) -> str:
+    return f"about {round(tokens * 0.75 / 500)} pages of text"  # 0.75 words a token in English, 500 words a page
 
 
 def budget(context: int, usage: Usage | None) -> tuple[int, int]:
