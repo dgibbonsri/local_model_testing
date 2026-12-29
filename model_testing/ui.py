@@ -226,6 +226,7 @@ TIPS = {
     "Can do": "What it handles besides text: calling tools, reading images, hearing audio, thinking before it answers.",
     "Released": "When the model came out. ~ means about: when its Hugging Face page was made.",
     "Country": "Where the maker of the original model is based.",
+    "Size (b)": "Billions of parameters. More usually means better answers, but slower.",
     "Params": "Number of parameters. More usually means better answers, but slower.",
     "Quantization": "How far the weights were compressed. Fewer bits are smaller and faster, but less exact.",
     "Size (GB)": "Size on disk. It needs at least this much memory to run.",

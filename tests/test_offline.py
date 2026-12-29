@@ -16,7 +16,7 @@ from model_testing.tuning import Hardware
 
 GB = 2**30
 WEIGHTS = bytes(range(256)) * 12000  # about 3 MB, so it takes several reads
-CONFIG = json.dumps({"requires": "0.40.0"}).encode()
+CONFIG = json.dumps({"requires": "0.40.0", "model_type": "4.2B"}).encode()
 
 
 def digest(data):
@@ -183,8 +183,8 @@ class Folder(unittest.TestCase):
             total = len(WEIGHTS) + len(CONFIG)
             self.assertEqual(seen[-1], ("success", total, total))
             (model,) = offline.list_folder(self.folder)
-            self.assertEqual((model.name, model.size_bytes, model.complete, model.requires),
-                             ("tiny:1b", total, True, "0.40.0"))
+            self.assertEqual((model.name, model.size_bytes, model.complete, model.requires, model.params),
+                             ("tiny:1b", total, True, "0.40.0", "4.2B"))
             library.ranges.clear()
             offline.download_model("tiny:1b", self.folder)
             self.assertEqual(library.ranges, [])  # nothing is fetched twice

@@ -36,6 +36,7 @@ class OfflineModel:
     size_bytes: int
     complete: bool
     requires: str = ""  # oldest Ollama version that runs it
+    params: str = ""    # parameter count, such as "27.3B"
 
 
 def _store(folder: str) -> str:
@@ -219,7 +220,7 @@ def list_folder(folder: str) -> list[OfflineModel]:
             found.append(OfflineModel(
                 f"{base}:{tag}", sum(size for _, size in files),
                 all(_size(_blob_path(folder, d)) == size for d, size in files),
-                _requires(folder, manifest)))
+                *_about(folder, manifest)))
     return sorted(found, key=lambda m: m.name.lower())
 
 
@@ -230,12 +231,14 @@ def _size(path: str) -> int:
         return -1
 
 
-def _requires(folder: str, manifest: dict) -> str:
+def _about(folder: str, manifest: dict) -> tuple[str, str]:
+    """(needed Ollama version, parameter count) from a model's config; "" if unknown."""
     try:
         with open(_blob_path(folder, manifest["config"]["digest"]), encoding="utf-8") as f:
-            return str(json.load(f).get("requires") or "")
+            config = json.load(f)
+        return str(config.get("requires") or ""), str(config.get("model_type") or "")
     except (OSError, ValueError, AttributeError):
-        return ""
+        return "", ""
 
 
 # ---- delete ----

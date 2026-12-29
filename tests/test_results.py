@@ -6,7 +6,7 @@ import unittest
 from unittest import mock
 
 from model_testing import metrics, report
-from model_testing.metrics import aggregate_model
+from model_testing.metrics import aggregate_model, fmt_params
 from model_testing.ollama_client import (
     Cancelled, delete_model, download_size, full_name, list_models, MODEL_NAME, OllamaError, pull_model)
 from model_testing.runner import count_steps, run_model
@@ -162,6 +162,13 @@ class Models(unittest.TestCase):
         for name in ("", "a b", "x;rm", "../x", "a:b:c"):
             self.assertFalse(MODEL_NAME.fullmatch(name), name)
         self.assertEqual(full_name("hf.co/a/b"), "hf.co/a/b:latest")
+
+
+class Parameters(unittest.TestCase):
+    def test_shown_in_billions(self):
+        for text, shown in (("27.3B", "27.3"), ("56B, 3B active", "56"), ("134.52M", "0.13"),
+                            ("1.2T", "1200"), ("", "—"), (None, "—"), ("unknown", "—")):
+            self.assertEqual(fmt_params(text), shown)
 
 
 class Commands(unittest.TestCase):

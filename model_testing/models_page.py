@@ -10,7 +10,7 @@ from tkinter import filedialog, messagebox, ttk
 import tkinter as tk
 
 from . import catalog, pi_places, programs, tuning, ui
-from .metrics import fmt_size_gb
+from .metrics import fmt_params, fmt_size_gb, params_billions
 from .offline import delete_saved_model, download_model, install_model, list_folder
 from .ollama_client import (
     Cancelled, delete_model, download_size, full_name, MODEL_NAME, OllamaError, pull_model,
@@ -120,8 +120,9 @@ class ModelsPage(ttk.Frame):
         self.captions = dict.fromkeys(self.nav, "")
 
         self.picks = ui.Table(lists, [
-            ("name", "Model", 160, "w", True), ("good", "Good for", 125, "w", False), ("can", "Can do", 190, "w", False),
-            ("size", "Size (GB)", 70, "e", False), ("speed", "Expected speed", 170, "w", False),
+            ("name", "Model", 160, "w", True), ("good", "Good for", 125, "w", False), ("can", "Can do", 170, "w", False),
+            ("size", "Size (GB)", 70, "e", False), ("params", "Size (b)", 60, "e", False),
+            ("speed", "Expected speed", 170, "w", False),
             ("status", "Status", 115, "w", False), ("country", "Country", 95, "w", False),
             ("released", "Released", 85, "w", False)],
             px, height=8, on_select=self._pick, drop=("can",))
@@ -129,13 +130,14 @@ class ModelsPage(ttk.Frame):
         ui.wrap(self.details, lists)
         self.table = ui.Table(lists, [
             ("name", "Model", 170, "w", True), ("good", "Good for", 125, "w", False), ("can", "Can do", 200, "w", False),
-            ("size", "Size (GB)", 75, "e", False), ("speed", "Tokens/sec", 90, "e", False),
-            ("params", "Params", 65, "e", False), ("quant", "Quantization", 100, "w", False),
+            ("size", "Size (GB)", 75, "e", False), ("params", "Size (b)", 60, "e", False),
+            ("speed", "Tokens/sec", 90, "e", False), ("quant", "Quantization", 100, "w", False),
             ("fit", "On this computer", 230, "w", True)], px, height=8, on_select=self._draw_buttons,
-            drop=("params", "quant"))
+            drop=("quant", "params"))
         self.folder_table = ui.Table(lists, [
             ("name", "Model", 170, "w", True), ("good", "Good for", 125, "w", False), ("can", "Can do", 200, "w", False),
-            ("size", "Size (GB)", 75, "e", False), ("status", "Status", 130, "w", False),
+            ("size", "Size (GB)", 75, "e", False), ("params", "Size (b)", 60, "e", False),
+            ("status", "Status", 130, "w", False),
             ("fit", "On this computer", 210, "w", True)],
             px, height=8, on_select=lambda: (self._fill_name(self.folder_table), self._draw_buttons()))
         self.program_table = ui.Table(lists, [
@@ -248,11 +250,12 @@ class ModelsPage(ttk.Frame):
                  if not (self.hide_chinese and "China" in row[0].countries)]
         for order, (p, rank, speed) in enumerate(shown):
             measured = None if elsewhere else speeds.get(p.name)
-            rows.append({"id": p.name, "sort": {"size": p.gb, "speed": -order,
+            rows.append({"id": p.name, "sort": {"size": p.gb, "params": params_billions(p.params), "speed": -order,
                                   "released": p.released.lstrip("~")},
                          "tags": ("muted",) if not elsewhere and (
                              (choice == ALL_MODELS and rank >= catalog.UNSUITABLE) or too_old(self.version, p.requires)) else (),
                          "cells": {"name": p.name, "size": f"{p.gb:.1f}",
+                                   "params": fmt_params(p.params),
                                    "speed": f"Measured {measured:.0f} tok/s" if measured else speed,
                                    "good": p.good_for, "can": catalog.can_do(p.name), "released": p.released,
                                    "country": " / ".join(p.countries) or "—",
@@ -271,10 +274,11 @@ class ModelsPage(ttk.Frame):
 
         self.table.set_rows({
             "id": m.name, "tags": () if tuning.fit_note(m.size_bytes, app.hardware)[0] or not local
-            else ("error",), "sort": {"size": m.size_bytes, "speed": measured_speeds.get(m.name)},
+            else ("error",), "sort": {"size": m.size_bytes, "params": params_billions(m.parameter_size),
+                                       "speed": measured_speeds.get(m.name)},
             "cells": {"name": m.name, "size": fmt_size_gb(m.size_bytes),
                       "speed": f"{measured_speeds[m.name]:.1f}" if m.name in measured_speeds else "—",
-                      "params": m.parameter_size or "—", "quant": m.quantization or "—",
+                      "params": fmt_params(m.parameter_size), "quant": m.quantization or "—",
                       "good": catalog.good_for(m.name), "can": catalog.can_do(m.name, m.capabilities),
                       "fit": self._fit(m.size_bytes)}} for m in app.models)
         total = sum(m.size_bytes for m in app.models)
@@ -282,8 +286,9 @@ class ModelsPage(ttk.Frame):
                                       "each model's newest benchmark.")
 
         self.folder_table.set_rows({
-            "id": m.name, "tags": () if m.complete else ("error",), "sort": {"size": m.size_bytes},
-            "cells": {"name": m.name, "size": fmt_size_gb(m.size_bytes),
+            "id": m.name, "tags": () if m.complete else ("error",),
+            "sort": {"size": m.size_bytes, "params": params_billions(m.params)},
+            "cells": {"name": m.name, "size": fmt_size_gb(m.size_bytes), "params": fmt_params(m.params),
                       "status": (status(m.name, m.requires).replace(", In folder", "").replace(
                           "In folder", "Ready to install") if m.complete else "Files are missing"),
                       "good": catalog.good_for(m.name), "can": catalog.can_do(m.name),
