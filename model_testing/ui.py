@@ -135,6 +135,13 @@ def apply_theme(root: tk.Tk, scale: float) -> None:
     st.configure("Sash", sashthickness=px(8), gripcount=0, background=BG)
 
 
+def size_window(window, px, width: int, height: int, least: tuple[int, int]) -> None:
+    """Open a window at this size, or as high as the screen allows, and no smaller than `least`."""
+    room = max(px(least[1]), window.winfo_screenheight() - px(90))
+    window.geometry(f"{px(width)}x{min(px(height), room)}")
+    window.minsize(px(least[0]), px(least[1]))
+
+
 def button_width(root, label: str) -> int:
     """Width for a page button, in ttk's unit (digits), that fits its label in bold too."""
     fonts = (root.fonts["bold"], tkfont.nametofont("TkDefaultFont"))
@@ -280,10 +287,11 @@ class Table(ttk.Frame):
     "sort": {key: raw value}, "tags"}. Missing sort values always go last.
     drop: columns to leave out, in this order, while the table is too narrow for all.
     on_tick: gives every row a checkbox showing row["on"], and is called with the id of a row
-    when it is clicked, or chosen with Space.
+    when it is clicked, or chosen with Space. tick_box_only: only clicks on the checkbox itself count.
     """
 
-    def __init__(self, parent, columns, px, height=6, on_select=None, drop=(), on_tick=None):
+    def __init__(self, parent, columns, px, height=6, on_select=None, drop=(), on_tick=None,
+                 tick_box_only=False):
         super().__init__(parent, style="Plain.TFrame")
         self.columns, self.rows, self.on_select = columns, [], on_select
         self.sort_key, self.sort_desc = None, False
@@ -293,6 +301,7 @@ class Table(ttk.Frame):
         self.tree = ttk.Treeview(self, columns=[c[0] for c in columns], show="headings",
                                  height=height, selectmode="browse")
         self.on_tick, self.tick_width = on_tick, px(38) if on_tick else 0
+        self.tick_regions = ("tree",) if tick_box_only else ("tree", "cell")
         if on_tick:
             self.tree.configure(show="tree headings", style="Ticks.Treeview")
             self.tree.column("#0", width=self.tick_width, minwidth=self.tick_width, stretch=False)
@@ -313,6 +322,7 @@ class Table(ttk.Frame):
         ysb.grid(row=0, column=1, sticky="ns")
         xsb.grid(row=1, column=0, sticky="ew")
         self.tree.tag_configure("error", foreground=ERR)
+        self.tree.tag_configure("warn", foreground=WARN)
         self.tree.tag_configure("muted", foreground=MUTED)
         self.tree.tag_configure("best", foreground=ACCENT)
         self.tree.tag_configure("active", foreground=BLUE)
@@ -325,7 +335,7 @@ class Table(ttk.Frame):
         self.tree.bind("<Motion>", self._explain)
 
     def _click(self, event):
-        if self.tree.identify_region(event.x, event.y) in ("tree", "cell"):
+        if self.tree.identify_region(event.x, event.y) in self.tick_regions:
             self.on_tick(self.tree.identify_row(event.y))
 
     def _explain(self, event):

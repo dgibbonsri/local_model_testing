@@ -5,6 +5,8 @@ import contextlib
 import http.client
 import json
 import re
+import socket
+import threading
 import time
 import urllib.request
 import urllib.error
@@ -43,6 +45,7 @@ class GenerateResult:
     eval_duration_ms: float = 0.0
     ttft_ms: float | None = None
     done_reason: str = ""
+    thinking: str = ""  # some models think even when told not to
 
     @property
     def eval_tokens_per_sec(self) -> float | None:
@@ -100,14 +103,57 @@ def list_models(host: str = "http://localhost:11434", timeout: float = 30.0) -> 
     return models
 
 
+@contextlib.contextmanager
+def _stoppable(should_stop):
+    """An opener whose connection is cut once should_stop() is true, even while Ollama is still silent.
+
+    A model that loads or reads a long text sends nothing for minutes. Ollama stops when we hang up.
+    """
+    sockets, done = [], threading.Event()
+
+    class Connection(http.client.HTTPConnection):
+        def connect(self):
+            super().connect()
+            sockets.append(self.sock)
+
+    class Handler(urllib.request.HTTPHandler):
+        def http_open(self, req):
+            return self.do_open(Connection, req)
+
+    def watch():
+        while not done.wait(0.3):
+            if should_stop():
+                for sock in sockets:
+                    with contextlib.suppress(OSError):
+                        sock.shutdown(socket.SHUT_RDWR)
+                if sockets:
+                    return
+    if should_stop:
+        threading.Thread(target=watch, daemon=True).start()
+    try:
+        yield urllib.request.build_opener(Handler)
+    finally:
+        done.set()
+
+
 def generate(host: str, model: str, prompt: str, timeout: float = 180.0,
              options: dict | None = None, should_stop=None) -> GenerateResult:
     """Stream a generation; capture TTFT from the first chunk.
 
-    `should_stop` is polled between chunks; closing the stream makes Ollama stop too.
+    `should_stop` is polled all the time, from another thread; closing the stream makes Ollama stop too.
     """
     if should_stop and should_stop():
         raise Cancelled()
+    try:
+        with _stoppable(should_stop) as opener:
+            return _generate(opener, host, model, prompt, timeout, options, should_stop)
+    except OllamaError:
+        if should_stop and should_stop():
+            raise Cancelled() from None
+        raise
+
+
+def _generate(opener, host, model, prompt, timeout, options, should_stop) -> GenerateResult:
     payload = {
         "model": model,
         "prompt": prompt,
@@ -121,12 +167,13 @@ def generate(host: str, model: str, prompt: str, timeout: float = 180.0,
     req.add_header("Content-Type", "application/json")
 
     text_parts: list[str] = []
+    thinking: list[str] = []
     ttft_ms: float | None = None
     final: dict = {}
 
     t0 = time.perf_counter()
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with opener.open(req, timeout=timeout) as resp:
             for raw in resp:  # NDJSON stream
                 if should_stop and should_stop():
                     raise Cancelled()
@@ -140,6 +187,7 @@ def generate(host: str, model: str, prompt: str, timeout: float = 180.0,
                     ttft_ms = (time.perf_counter() - t0) * 1000.0
                 if chunk.get("response"):
                     text_parts.append(chunk["response"])
+                thinking.append(chunk.get("thinking") or "")
                 if chunk.get("done"):
                     final = chunk
                     break
@@ -170,6 +218,7 @@ def generate(host: str, model: str, prompt: str, timeout: float = 180.0,
         eval_duration_ms=ms(final.get("eval_duration")),
         ttft_ms=ttft_ms,
         done_reason=final.get("done_reason", ""),
+        thinking="".join(thinking),
     )
 
 

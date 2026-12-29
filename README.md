@@ -25,8 +25,8 @@ without internet, and manages the Pi coding agent.
   across benchmarks, and "Edit note" labels a benchmark with what you changed. In the Change
   column, ≈ means the difference is within normal variation and may be chance.
 - **Tuning** - settings per model with recommendations, plus copyable commands for
-  Ollama's server settings (see [Tuning](#tuning)). Auto-tune tries up to about 10
-  combinations on one model and offers to save the fastest. Its result also becomes the
+  Ollama's server settings (see [Tuning](#tuning)). Auto-tune shows the tests it
+  plans for a model, usually about 10, and offers to save the fastest settings. Its result also becomes the
   recommendation for that model.
 - **Models** - models recommended for this computer's GPU and memory, with the speed to
   expect; install or remove models; install or update Ollama, Python and Node.js; and save copies for computers without internet (see
@@ -77,15 +77,31 @@ earlier out-of-memory errors. After an auto-tune, its best result becomes the
 recommendation, whether or not you save it as your settings; "Based on" shows which kind
 each one is. The app returns to the estimate if the model or hardware changes, or if the
 measured settings later run out of GPU memory. Everything auto-tune tried is kept in
-`autotune.json` (not committed) and shown when you open Auto-tune for that model again; any
+`autotune.json` (not committed) and shown under "Saved results" when you open Auto-tune for that model again; any
 row that worked can be saved as your settings.
 
 Auto-tune needs the context size you want to use; "compare up to" also tests every common size up to that one, to
 show what more context costs. You can leave out trying GPU layers or CPU threads to save time.
 
+The window lists every test before you start. Untick those you don't want, or add your own number of CPU threads or GPU
+layers. The order is: your saved settings; where the model runs (Ollama decides, all on the GPU if the model is smaller than
+its memory, a few more layers than Ollama picks, CPU only); CPU threads (all main cores, two fewer, four fewer), using the
+fastest so far; then more context. "+ best GPU" and "+ best so far" mean that part depends on earlier tests. While it runs,
+each test shows whether it is waiting, running, done or skipped, and why it was skipped. The fastest with at least the context
+you need wins; within 3% counts as equal, and then more context wins. If you untick tests, their earlier results still count.
+
 **Auto-tune several…** does this for all the models you tick, one after another; those without a usable
-result start ticked. Each result is kept as soon as its model is done, so you can skip a model or stop at any time.
+result start ticked. Select a model to see and change its tests, or change those of all ticked models at once. Each result is kept as soon as its model is done, so you can skip a model or stop at any time.
 At the end, one button saves the best settings for all of them.
+
+**Test full context…** checks whether a model really copes with the context you gave it. It fills about 95% of it with text,
+then asks for facts hidden at the beginning, middle and end. Benchmarks and auto-tune use short texts, so they don't show
+this. Test your own settings, those stored in Ollama (which Pi uses), or any size. The result says whether it ran out of memory,
+missed facts, was slow to read, or left hardly any memory free. "Passed" means it worked at that moment: with more programs
+open there is less memory. Results are kept in `fullcontext.json` (not committed) and shown on the Tuning page.
+
+How much context? The smallest that fits your work, with some room to spare. More takes memory, can push part of the
+model off the GPU, and does not make answers better by itself.
 
 ## Offline computers
 To use a model on a computer without internet:

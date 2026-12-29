@@ -8,7 +8,7 @@ from model_testing.ollama_client import Cancelled, list_models
 from model_testing.report import write_reports
 from model_testing.tuning import (
     autotune, clean, describe, fit_note, Hardware, load_measured, measurement, recommend, recommend_all,
-    hints, options_for, save_measured, tested_sizes)
+    hints, options_for, plan, save_measured, tested_sizes, with_earlier)
 from tests.fake_ollama import FakeOllama
 
 HW = Hardware("GPU", 4 * 2**30, 32 * 2**30, 10)
@@ -164,6 +164,44 @@ class AutoTune(unittest.TestCase):
     def test_only_what_was_chosen_is_varied(self):
         tried = self.tune(lambda o: 10, gpu=False, threads=False, up_to=0)["trials"]
         self.assertEqual([t["options"] for t in tried], [{"num_ctx": 8192}])
+
+    def test_the_plan_is_what_is_done(self):
+        model = mock.Mock(size_bytes=10**9, context_length=131072)
+        ids = [s.id for s in plan(model, HW, 8192, {"num_ctx": 8192, "num_gpu": 99}, up_to=16384)]
+        self.assertEqual(ids, ["own", "auto", "more", "gpu:0", "threads:10", "threads:8", "threads:6",
+                               "ctx:12288", "share:12288", "ctx:16384", "share:16384"])
+        ids, seen = [s.id for s in plan(model, HW, 8192)], []
+        self.tune(lambda o: 10, lambda o: 5 * 10**8, on_step=lambda i, state, detail: seen.append((i, state)))
+        self.assertEqual([i for i, state in seen if state != "running"], ids)
+        self.assertNotIn("gpu:99", [s.id for s in plan(mock.Mock(size_bytes=10**10, context_length=None), HW, 8192)])
+
+    def test_tests_left_out_and_added(self):
+        steps = {}
+        out = {"auto", "gpu:0", "threads:6"}
+        result = self.tune(lambda o: 30 if o.get("num_thread") == 12 else 10, skip=out, up_to=0,
+                           extra=(("num_thread", 12), ("num_gpu", 20)),
+                           on_step=lambda i, state, detail: steps.update({i: (state, detail)}))
+        self.assertFalse(out & set(steps))
+        self.assertEqual(steps["more"], ("skipped", "needs the “Ollama decides” test"))
+        self.assertEqual(steps["gpu:20"][1]["options"], {"num_ctx": 8192, "num_gpu": 20})
+        self.assertEqual(result["best"]["options"]["num_thread"], 12)
+
+    def test_only_a_thread_count_of_your_own(self):
+        """It runs with nothing to build on, and also when the whole model is on the GPU."""
+        every = {s.id for s in plan(mock.Mock(size_bytes=10**9, context_length=None), HW, 8192)}
+        mine = {"skip": every, "extra": (("num_thread", 12),)}
+        self.assertEqual([t["options"] for t in self.tune(lambda o: 10, **mine)["trials"]],
+                         [{"num_ctx": 8192, "num_thread": 12}])
+        tried = self.tune(lambda o: 10, lambda o: 10**9, extra=mine["extra"])["trials"]
+        self.assertEqual([t["options"]["num_thread"] for t in tried if "num_thread" in t["options"]], [12])
+
+    def test_tests_left_out_keep_their_earlier_result(self):
+        def trial(speed, **options):
+            return {"options": options, "speed": speed, "gpu_percent": 0.0, "error": None, "why": "x"}
+        earlier = [trial(20, num_ctx=8192, num_thread=8), trial(50, num_ctx=8192, num_thread=6)]
+        result = with_earlier({"trials": [trial(10, num_ctx=8192, num_thread=6)]}, earlier, 8192)
+        self.assertEqual([t["speed"] for t in result["trials"]], [10, 20])
+        self.assertEqual(result["best"]["options"]["num_thread"], 8)
 
     def test_settings_for_another_context(self):
         mine = {"num_ctx": 8192, "num_gpu": 99}

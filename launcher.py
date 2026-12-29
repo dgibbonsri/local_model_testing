@@ -17,9 +17,10 @@ from tkinter import messagebox, simpledialog, ttk
 ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
 
-from model_testing import catalog, programs, tuning, ui
+from model_testing import catalog, full_context, programs, tuning, ui
 from model_testing.autotune_dialog import AutoTuneDialog
 from model_testing.autotune_many import AutoTuneManyDialog
+from model_testing.full_context_dialog import FullContextDialog
 from model_testing.metrics import (
     best_picks, change_percent, current_smartness, expected_seconds, fmt_duration, fmt_gpu,
     fmt_long_input, fmt_seconds, fmt_size_gb, fmt_spread, gpu_percent, noise_percent, prompt_ids, repeat_noise)
@@ -62,6 +63,7 @@ class LauncherApp(tk.Tk):
     out_dir = os.path.join(ROOT, "results")
     tuning_path = os.path.join(ROOT, "tuning.json")
     measured_path = os.path.join(ROOT, "autotune.json")
+    full_path = os.path.join(ROOT, "fullcontext.json")
     settings_path = os.path.join(ROOT, "settings.json")
     offline_dir = os.path.join(ROOT, "offline_models")  # until another folder is chosen
     open_path = staticmethod(open_path)
@@ -93,6 +95,7 @@ class LauncherApp(tk.Tk):
         self.hardware = tuning.detect_hardware()
         self.tuning = {}           # model name -> {option: value}
         self.measured = tuning.load_measured(self.measured_path)  # model name -> auto-tune result
+        self.full_results = full_context.load(self.full_path)  # model name -> tests with a full context
         self.recommended = {}      # model name -> tuning.Recommendation
         self.settings_items = {}   # server setting name -> details
 
@@ -876,6 +879,7 @@ class LauncherApp(tk.Tk):
         ttk.Label(top, text="Settings per model", style="Head.TLabel").pack(side="left")
         self.recommend_all_btn = ttk.Button(top, text="Use recommended for all", command=self.use_recommended_all)
         self.tune_many_btn = ttk.Button(top, text="Auto-tune several…", command=self.open_autotune_many)
+        self.full_btn = ttk.Button(top, text="Test full context…", command=self.open_full_context)
         self.tuning_table = ui.Table(table, [
             ("name", "Model", 165, "w", True),
             ("good", "Good for", 115, "w", False), ("can", "Can do", 190, "w", False),
@@ -992,8 +996,9 @@ class LauncherApp(tk.Tk):
         self.tuning_table.set_rows(rows)
         differs = any(rec.options and rec.options != (self.tuning.get(name) or {})
                       for name, rec in self.recommended.items())
-        ui.show_buttons([self.tune_many_btn, self.recommend_all_btn], {
-            button for button, useful in ((self.tune_many_btn, local and self.models),
+        ui.show_buttons([self.full_btn, self.tune_many_btn, self.recommend_all_btn], {
+            button for button, useful in ((self.full_btn, local and self.models),
+                                          (self.tune_many_btn, local and self.models),
                                           (self.recommend_all_btn, differs)) if useful},
             side="right", padx=(self.px(6), 0))
         self.models_page.refresh()
@@ -1011,9 +1016,18 @@ class LauncherApp(tk.Tk):
         rec = self.recommended.get(name, NO_RECOMMENDATION)
         self.edit_title.configure(text=name or "No models found")
         self.edit_reason.configure(
-            text=f"Recommended: {tuning.describe(rec.options)}. {rec.reason}" if name else "")
+            text=f"Recommended: {tuning.describe(rec.options)}. {rec.reason}{self._full_note(name)}" if name else "")
         self._draw_tuning_buttons()
         self._show_hints()
+
+    def _full_note(self, name) -> str:
+        """What the test with a full context said about the user's settings for a model."""
+        model, mine = next((m for m in self.models if m.name == name), None), self.tuning.get(name)
+        if not (model and mine):
+            return ""
+        result = full_context.find(self.full_results, model, mine)
+        return (f"\nYour settings with a full context: {full_context.verdict(result)[0]}." if result
+                else "\nYour settings were not tested with a full context yet.")
 
     def _typed(self) -> dict:
         return {key: var.get().strip() for key, var in self.tuning_vars.items()}
@@ -1080,6 +1094,14 @@ class LauncherApp(tk.Tk):
             self.notify(f"Could not save the auto-tune result. {e}", "error")
         self._refresh_tuning()
 
+    def store_full_result(self, name: str, result: dict):
+        full_context.add(self.full_results, name, result)
+        try:
+            full_context.save(self.full_path, self.full_results)
+        except OSError as e:
+            self.notify(f"Could not save the test result. {e}", "error")
+        self._refresh_tuning()
+
     def _read_tuning_fields(self):
         try:
             return tuning.clean({k: v.get() for k, v in self.tuning_vars.items()})
@@ -1123,6 +1145,13 @@ class LauncherApp(tk.Tk):
         else:
             self.pi_page.measure()
             AutoTuneManyDialog(self)
+
+    def open_full_context(self):
+        problem = self.busy_reason()
+        if problem:
+            self.notify(problem, "warn")
+        else:
+            FullContextDialog(self, self.tuning_table.selected())
 
     def reset_tuning(self):
         name = self.tuning_table.selected()

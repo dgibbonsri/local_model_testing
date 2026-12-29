@@ -106,7 +106,30 @@ def detect_hardware() -> Hardware:
     return hw
 
 
-def _ram_bytes() -> int:
+def free_vram() -> int | None:
+    """Unused bytes of GPU memory, or None if not known."""
+    try:
+        out = subprocess.run(
+            ["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=10, check=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+        return int(out.strip().splitlines()[0]) * 2**20
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        return None
+
+
+def free_ram() -> int:
+    """Bytes of memory programs can still use, or 0 if not known (Mac)."""
+    if sys.platform.startswith("win"):
+        return _ram_bytes(free=True)
+    try:
+        with open("/proc/meminfo", encoding="ascii") as f:
+            return next(int(line.split()[1]) * 1024 for line in f if line.startswith("MemAvailable:"))
+    except (OSError, ValueError, StopIteration):
+        return 0
+
+
+def _ram_bytes(free: bool = False) -> int:
     try:
         if sys.platform.startswith("win"):
             import ctypes
@@ -118,7 +141,7 @@ def _ram_bytes() -> int:
                      "avail_virtual", "avail_extended")]
             status = MemoryStatus(length=ctypes.sizeof(MemoryStatus))
             ok = ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status))
-            return status.total if ok else 0
+            return (status.avail if free else status.total) if ok else 0
         return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
     except (AttributeError, OSError, ValueError):
         return 0
@@ -464,103 +487,195 @@ TRIAL_RUNS = 2
 CLOSE = 0.97  # within 3% counts as equally fast
 
 
+class Step(NamedTuple):
+    """One test an auto-tune plans to do."""
+    id: str
+    why: str
+    options: dict
+    later: str = ""     # what is only known once earlier tests are done, or "" if nothing
+    mine: bool = False  # added by the user, so done even where it is unlikely to help
+
+    def text(self) -> str:
+        return describe(self.options) + (f" {self.later}" if self.later else "")
+
+
 def _key(options: dict) -> tuple:
     return tuple(sorted(options.items()))
 
 
-def autotune(host: str, model: ModelInfo, hw: Hardware, context: int, current: dict | None = None,
-             timeout: float = 180.0, on_start=None, on_trial=None, should_stop=None,
-             up_to: int | None = None, gpu: bool = True, threads: bool = True) -> dict:
-    """Try GPU, thread and context settings one group at a time, keeping the best so far.
+def plan(model: ModelInfo, hw: Hardware, context: int, current: dict | None = None,
+         up_to: int | None = None, gpu: bool = True, threads: bool = True, extra=()) -> list[Step]:
+    """The tests auto-tune would do, in order.
 
-    `up_to` also tries every common context size up to that one (0: no other); None tries twice the context.
-    `gpu` and `threads` choose what is varied.
-
-    Returns {"trials": [...], "best": trial or None}. Nothing is saved. Raises Cancelled
-    if stopped. `on_start(options, why)` and `on_trial(trial)` report progress.
+    `up_to` also tries every common context size up to that one (0: no other); None tries twice the
+    context. `gpu` and `threads` choose what is varied. `extra` holds the user's own values, as
+    ("num_gpu" or "num_thread", value).
     """
     limit = model.context_length or 1048576
     context = min(context, limit)
-    trials: dict[tuple, dict] = {}
+    base = {"num_ctx": context}
+    steps: list[Step] = []
 
-    def attempt(options: dict, why: str) -> dict:
+    def add(name: str, why: str, options: dict, later: str = "", mine: bool = False):
+        same = not later and any(not s.later and s.options == options for s in steps)
+        if not same and all(s.id != name for s in steps):
+            steps.append(Step(name, why, options, later, mine))
+
+    # 1. The user's settings, and where the model runs.
+    if current:
+        add("own", "Your current settings", dict(current))
+    add("auto", "Ollama decides", base)
+    may_fit = 0 < model.size_bytes < hw.vram_bytes
+    if hw.vram_bytes and gpu:
+        if may_fit:
+            add("gpu:99", "All on the GPU", {**base, "num_gpu": 99})
+        add("more", "More on the GPU", base, "gpu=a few more")
+        add("gpu:0", "CPU only", {**base, "num_gpu": 0}, mine=("num_gpu", 0) in extra)
+    for key, value in extra:
+        if key == "num_gpu":
+            add(f"gpu:{value}", f"{value} GPU layers", {**base, "num_gpu": value}, mine=True)
+    # 2. CPU threads.
+    own = [value for key, value in extra if key == "num_thread"]
+    usual = [max(1, hw.fast_cores - n) for n in (0, 2, 4)] if threads and hw.fast_cores else []
+    for count in [*usual, *own]:
+        add(f"threads:{count}", f"{count} CPU threads", {**base, "num_thread": count},
+            "+ best GPU", count in own)
+    # 3. More context, in case that costs nothing.
+    sizes = ([context * 2] if up_to is None
+             else [*(c for c in CONTEXTS if context < c < up_to), *([up_to] if up_to > context else [])])
+    for size in sizes:
+        if size <= limit:
+            add(f"ctx:{size}", "Twice the context" if up_to is None else f"{size:,} context",
+                {"num_ctx": size}, "+ best so far")
+            if may_fit and usual:
+                add(f"share:{size}", f"{size:,}, shared with CPU",
+                    {"num_ctx": size, "num_thread": _split_threads(hw)}, "if needed")
+    return steps
+
+
+def best_of(trials: list[dict], context: int, current: dict | None = None) -> dict | None:
+    """The trial to recommend among those with at least this much context.
+
+    Among those about as fast as the fastest: most context, then the current settings.
+    """
+    def size(trial: dict) -> int:
+        return trial["options"].get("num_ctx", 0)
+    worked = [t for t in trials if t["speed"] and size(t) >= context]
+    if not worked:
+        return None
+    top = max(t["speed"] for t in worked)
+    close = [t for t in worked if t["speed"] >= CLOSE * top]
+    winner = max(close, key=lambda t: (size(t), t["speed"]))
+    mine = next((t for t in close if t["options"] == current), None)
+    return mine if mine and size(mine) >= size(winner) else winner
+
+
+def with_earlier(result: dict, earlier: list[dict], context: int, current: dict | None = None) -> dict:
+    """Add tests from an earlier auto-tune that were not done again, and choose the best of all."""
+    done = {_key(t["options"]) for t in result["trials"]}
+    trials = result["trials"] + [t for t in earlier if _key(t["options"]) not in done]
+    return {"trials": trials, "best": best_of(trials, context, current)}
+
+
+def autotune(host: str, model: ModelInfo, hw: Hardware, context: int, current: dict | None = None,
+             timeout: float = 180.0, on_step=None, should_stop=None, skip=(), **chosen) -> dict:
+    """Do the tests of plan(..., **chosen), except the step ids in `skip`.
+
+    Returns {"trials": [...], "best": trial or None}. Nothing is saved. Raises Cancelled if stopped.
+    `on_step(id, state, detail)` reports progress: "running" with the settings, "done" with the
+    trial, or "skipped" with the reason.
+    """
+    context = min(context, model.context_length or 1048576)
+    trials: dict[tuple, dict] = {}
+    report = on_step or (lambda *_: None)
+
+    def attempt(step: Step, options: dict) -> dict:
         options = {k: v for k, v in options.items() if v is not None}
-        if _key(options) in trials:
-            return trials[_key(options)]
-        if on_start:
-            on_start(options, why)
+        same = trials.get(_key(options))
+        if same:
+            report(step.id, "skipped", f"same as “{same['why']}”")
+            return same
+        report(step.id, "running", options)
         result = run_model(host, model, runs=TRIAL_RUNS, timeout=timeout, prompt_filter=TRIAL_PROMPTS,
                            tuning=options, should_stop=should_stop)
         error = result["error"] or next((p["error"] for p in result["prompts"] if p["error"]), None)
         summary = aggregate_model(result)
-        trial = {"options": options, "why": why, "error": error,
+        trial = {"options": options, "why": step.why, "error": error,
                  "speed": None if error else summary["overall_median_tokens_per_sec"],
                  "gpu_percent": gpu_percent(result["memory"])}
         trials[_key(options)] = trial
-        if on_trial:
-            on_trial(trial)
+        report(step.id, "done", trial)
         return trial
 
-    def size(trial: dict) -> int:
-        return trial["options"].get("num_ctx", 0)
+    def start() -> dict | None:
+        """What the next group builds on: the fastest so far with the context the user asked for."""
+        tried = [t for t in trials.values() if t["options"].get("num_ctx", 0) >= context]
+        if not tried:  # the user left out all tests of where the model runs
+            return {"options": {"num_ctx": context}, "gpu_percent": None}
+        return max((t for t in tried if t["speed"]), key=lambda t: t["speed"], default=None)
 
-    def fastest() -> dict | None:
-        """The fastest so far that has the context the user asked for."""
-        worked = [t for t in trials.values() if t["speed"] and size(t) >= context]
-        return max(worked, key=lambda t: t["speed"], default=None)
+    def whole(trial: dict) -> bool:
+        return (trial["gpu_percent"] or 0) >= 99.5
 
-    if current:
-        attempt(current, "Your current settings")
+    def more_layers(auto: dict | None) -> tuple[int | None, str]:
+        """(GPU layers to try, or None and why not), going by what Ollama chose by itself."""
+        if not auto:
+            return None, "needs the “Ollama decides” test"
+        if auto["error"]:
+            return None, "“Ollama decides” failed"
+        if whole(auto):
+            return None, "already all on the GPU"
+        if not auto["gpu_percent"]:
+            return None, "Ollama put nothing on the GPU"
+        try:
+            layers = block_count(host, model.name)
+        except (OllamaError, ValueError):
+            layers = None
+        if not layers:
+            return None, "number of layers unknown"
+        more = round(layers * auto["gpu_percent"] / 100) + max(1, round(layers * 0.08))
+        return (more, "") if more < layers else (None, "no more layers to add")
 
-    # 1. Where the model runs.
-    base = {"num_ctx": context}
-    placed = [attempt(base, "Ollama decides")]
-    if hw.vram_bytes and gpu:
-        if model.size_bytes < hw.vram_bytes:
-            placed.append(attempt({**base, "num_gpu": 99}, "All on the GPU"))
-        share = placed[0]["gpu_percent"]
-        if share and share < 99.5:
-            try:
-                layers = block_count(host, model.name)
-            except (OllamaError, ValueError):
-                layers = None
-            if layers:
-                more = round(layers * share / 100) + max(1, round(layers * 0.08))
-                if more < layers:
-                    placed.append(attempt({**base, "num_gpu": more}, "More on the GPU"))
-        if (share or 0) < 99.5:
-            placed.append(attempt({**base, "num_gpu": 0}, "CPU only"))
-    winner = fastest()
-    if not winner:
-        return {"trials": list(trials.values()), "best": None}
-
-    # 2. CPU threads, which only matter if part of the model is on the CPU.
-    if threads and (winner["gpu_percent"] or 0) < 99.5 and hw.fast_cores:
-        for count in dict.fromkeys(max(1, hw.fast_cores - n) for n in (0, 2, 4)):
-            attempt({**winner["options"], "num_thread": count}, f"{count} CPU threads")
-        winner = fastest()
-
-    # 3. More context, in case that costs nothing.
-    sizes = ([context * 2] if up_to is None
-             else [*(c for c in CONTEXTS if context < c < up_to), *([up_to] if up_to > context else [])])
-    base = winner
-    for more in sizes:
-        if not size(winner) < more <= limit:
+    auto = base = before = None
+    group, largest, tried = "", 0, []
+    for step in plan(model, hw, context, current, **chosen):
+        kind = step.id.partition(":")[0]
+        now = "context" if kind in ("ctx", "share") else "threads" if kind == "threads" else "place"
+        if now != group:
+            group, base = now, start()
+            largest = base["options"].get("num_ctx", 0) if base else 0
+        if kind == "ctx":
+            tried = []
+        if step.id in skip:
             continue
-        tried = [attempt({**base["options"], "num_ctx": more},
-                         "Twice the context" if up_to is None else f"{more:,} context")]
-        whole = (base["gpu_percent"] or 0) >= 99.5
-        if threads and whole and hw.fast_cores and (tried[0]["error"] or (tried[0]["gpu_percent"] or 0) < 99.5):
-            tried.append(attempt({"num_ctx": more, "num_thread": _split_threads(hw)}, f"{more:,}, shared with CPU"))
-        base = max((t for t in tried if t["speed"]), key=lambda t: t["speed"], default=None)
-        if not base:
-            break
-
-    # Among those about as fast as the fastest, prefer more context, then the current settings.
-    top = fastest()["speed"]
-    close = [t for t in trials.values() if t["speed"] and size(t) >= context and t["speed"] >= CLOSE * top]
-    winner = max(close, key=lambda t: (size(t), t["speed"]))
-    mine = trials.get(_key(current)) if current else None
-    if mine in close and size(mine) >= size(winner):
-        winner = mine
-    return {"trials": list(trials.values()), "best": winner}
+        options, reason = dict(step.options), ""
+        if kind == "more":
+            layers, reason = more_layers(auto)
+            options["num_gpu"] = layers
+        elif step.id == "gpu:0" and auto and whole(auto) and not step.mine:
+            reason = "it fits on the GPU"
+        elif now != "place" and not base and not tried:
+            reason = "a smaller size failed" if before else "nothing has worked so far"
+        elif kind == "threads":
+            if whole(base) and not step.mine:
+                reason = "no effect, all on the GPU"
+            options = {**base["options"], "num_thread": options["num_thread"]}
+        elif kind == "ctx":
+            if options["num_ctx"] <= largest:
+                reason = "the best so far has this much"
+            options = {**base["options"], **options}
+        elif kind == "share" and not (tried and whole(before) and (tried[0]["error"] or not whole(tried[0]))):
+            reason = "not needed"
+        if reason:
+            report(step.id, "skipped", reason)
+            continue
+        trial = attempt(step, options)
+        if kind == "auto":
+            auto = trial
+        elif now == "context":
+            if kind == "ctx":
+                before = base
+            tried.append(trial)
+            base = max((t for t in tried if t["speed"]), key=lambda t: t["speed"], default=None)
+    found = list(trials.values())
+    return {"trials": found, "best": best_of(found, context, current)}

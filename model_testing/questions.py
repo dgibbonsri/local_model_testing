@@ -64,14 +64,19 @@ _DONE = ("inspected", "cleaned", "repaired", "tested", "replaced", "calibrated")
 _PLACES = ("the north hall", "building two", "the loading dock", "the workshop", "the cold store")
 
 
+def log_lines(rng: random.Random, count: int, first: int = 1) -> list[str]:
+    """Made-up lines of a maintenance log."""
+    return [f"Entry {n}: {rng.choice(_PEOPLE)} {rng.choice(_DONE)} the {rng.choice(_THINGS)} in "
+            f"{rng.choice(_PLACES)} and it took {rng.randint(5, 95)} minutes."
+            for n in range(first, first + count)]
+
+
 def build_long_prompt(seed: int | None = None) -> tuple[str, str]:
     """(prompt, code to find). The text differs every time: Ollama reuses text it has just
     read, which would make a second run look instant."""
     rng = random.Random(seed)
     code = str(rng.randint(10000, 99999))
-    lines = [f"Entry {n}: {rng.choice(_PEOPLE)} {rng.choice(_DONE)} the {rng.choice(_THINGS)} in "
-             f"{rng.choice(_PLACES)} and it took {rng.randint(5, 95)} minutes."
-             for n in range(1, 131)]
+    lines = log_lines(rng, 130)
     # Near the start, because that is what gets dropped when the context is too small.
     lines.insert(6, f"Note: the spare key for the archive opens with code {code}.")
     return ("Read this maintenance log.\n\n" + "\n".join(lines) + "\n\nWhat code opens the archive "

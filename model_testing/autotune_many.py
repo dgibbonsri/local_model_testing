@@ -7,7 +7,8 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 from . import tuning, ui
-from .autotune_dialog import TuneOptions
+from .autotune_dialog import merged, TuneOptions
+from .autotune_plan import PlanBox
 from .metrics import fmt_duration, fmt_size_gb
 from .ollama_client import Cancelled
 
@@ -26,28 +27,27 @@ class AutoTuneManyDialog(tk.Toplevel):
         px = app.px
         self.title("Auto-tune several models")
         self.configure(background=ui.BG)
-        self.geometry(f"{px(960)}x{px(600)}")
-        self.minsize(px(880), px(470))
+        ui.size_window(self, px, 980, 800, (880, 670))
         self.transient(app)
         self.protocol("WM_DELETE_WINDOW", self.close)
 
         box = ui.card(self, "Find the fastest settings for several models", px)
         box.outer.pack(fill="both", expand=True, padx=px(12), pady=px(12))
         about = ttk.Label(box, style="Muted.TLabel", justify="left", text=(
-            "Tests the ticked models one after another, up to about 10 combinations each, more if you compare "
-            "more sizes. Fast models take a few minutes, big ones 10 or more. Avoid other heavy work meanwhile. Each result is kept as "
-            "soon as its model is done and becomes the recommendation; your own settings change only if "
-            "you choose so at the end."))
+            "Tunes the ticked models one after another. Select a model to see and change its tests. Fast models "
+            "take a few minutes, big ones 10 or more; avoid other heavy work meanwhile. Each result is kept as soon "
+            "as its model is done and becomes the recommendation; your own settings change only if you choose so "
+            "at the end."))
         ui.wrap(about, box)
         about.pack(anchor="w")
         self.options = TuneOptions(box, app, 8192)
         self.options.pack(fill="x", pady=px(8))
-        self.options.context.trace_add("write", lambda *_: self._draw())
         self.same = tk.BooleanVar(value=False)
-        self.same.trace_add("write", lambda *_: self._draw())
         same = ttk.Checkbutton(self.options.row, text="also for models with their own setting", variable=self.same)
         same.pack(side="left")
         self.options.inputs.append(same)
+        self.options.on_change(self._changed_options)
+        self.same.trace_add("write", lambda *_: self._changed_options())
         row = ttk.Frame(box, style="Plain.TFrame")
         row.pack(fill="x", pady=(0, px(6)))
         ttk.Label(row, text="Models to tune", style="Head.TLabel").pack(side="left")
@@ -64,12 +64,27 @@ class AutoTuneManyDialog(tk.Toplevel):
         self.message = ttk.Label(box, style="Card.TLabel", justify="left")
         ui.wrap(self.message, box)
         self.message.pack(side="bottom", anchor="w", pady=(px(8), 0))
-        self.table = ui.Table(box, [
+        tables = ttk.Frame(box, style="Plain.TFrame")
+        tables.pack(fill="both", expand=True)
+        tables.columnconfigure(0, weight=1)
+        for number in (0, 2):  # share the height
+            tables.rowconfigure(number, weight=1, uniform="table")
+        self.table = ui.Table(tables, [
             ("name", "Model", 170, "w", True),
             ("size", "Size (GB)", 75, "e", False), ("context", "Context", 80, "e", False),
             ("best", "Best settings", 205, "w", True), ("speed", "Tok/s", 70, "e", False),
-            ("status", "Status", 200, "w", True)], px, height=6, on_tick=self.toggle)
-        self.table.pack(fill="both", expand=True)
+            ("status", "Status", 200, "w", True)], px, height=5, on_tick=self.toggle,
+            on_select=self._selected, tick_box_only=True)
+        self.table.grid(row=0, column=0, sticky="nsew")
+        row = ttk.Frame(tables, style="Plain.TFrame")
+        row.grid(row=1, column=0, sticky="ew", pady=(px(8), px(4)))
+        self.plan_title = ttk.Label(row, style="Head.TLabel")
+        self.plan_title.pack(side="left")
+        self.every = tk.BooleanVar(value=False)
+        self.every_box = ttk.Checkbutton(row, text="change the tests of all ticked models", variable=self.every)
+        self.every_box.pack(side="right")
+        self.plan = PlanBox(tables, app, self._steps, self._targets, self._draw, self._say, height=5)
+        self.plan.grid(row=2, column=0, sticky="nsew")
         self._draw()
 
     def _known(self, name):
@@ -89,6 +104,37 @@ class AutoTuneManyDialog(tk.Toplevel):
         if not self.busy:
             self.chosen = set(names)
             self._draw()
+
+    def _selected(self):
+        if hasattr(self, "plan"):  # not while the window is being built
+            name = self.table.selected()
+            self.plan_title.configure(text=f"Tests for {name}" if name else "Tests")
+            self.plan.show(name)
+
+    def _targets(self) -> set:
+        """Models whose tests a change applies to."""
+        return {self.plan.name} | (self.chosen if self.every.get() else set())
+
+    def _changed_options(self):
+        if not self.busy:
+            self.plan.forget()
+            self.plan.draw()
+            self._draw()
+
+    def _job(self, model) -> tuple:
+        """(context, the user's settings, options of tuning.plan) for a model. Raises ValueError."""
+        shared, options = self.options.read()
+        current = dict(self.app.tuning.get(model.name) or {})
+        context = shared if self.same.get() else current.get("num_ctx") or shared
+        return context, current, {**options, "up_to": options["up_to"] and max(options["up_to"], context)}
+
+    def _steps(self, name, extra) -> list:
+        model = next((m for m in self.models if m.name == name), None)
+        try:
+            context, current, options = self._job(model)
+        except ValueError:
+            return []  # still being typed; Start tells what is wrong
+        return tuning.plan(model, self.app.hardware, context, current, extra=extra, **options)
 
     def _context_of(self, model) -> str:
         own = (self.app.tuning.get(model.name) or {}).get("num_ctx")
@@ -151,18 +197,20 @@ class AutoTuneManyDialog(tk.Toplevel):
         if problem:
             self._say(problem, ui.WARN)
             return
+        empty = [m.name for m in self.models if m.name in self.chosen and self.plan.steps(m.name)
+                 and not self.plan.ticked(m.name)]
+        if empty:
+            self._say(f"No tests are ticked for {', '.join(empty)}. Tick some, or untick the model.", ui.ERR)
+            return
         try:
-            shared, options = self.options.read()
-            for m in self.models:
-                if m.name in self.chosen:
-                    own = (app.tuning.get(m.name) or {}).get("num_ctx")
-                    context = own if own and not self.same.get() else shared
-                    jobs.append((m, context, dict(app.tuning.get(m.name) or {})))
+            jobs = [(m, *self._job(m)) for m in self.models if m.name in self.chosen]
         except ValueError as e:
             self._say(str(e), ui.ERR)
             return
         if not jobs:
             return
+        jobs = [(m, context, current, {**options, **self.plan.options(m.name)})
+                for m, context, current, options in jobs]
         self.busy = True
         self.stop_event.clear()
         self.skip_event.clear()
@@ -170,36 +218,36 @@ class AutoTuneManyDialog(tk.Toplevel):
         self.options.enable(False)
         self.stop_btn.configure(state="normal")
         self.skip_btn.configure(state="normal")
-        self.status = {m.name: ("Waiting", "") for m, _context, _current in jobs}
+        self.status = {m.name: ("Waiting", "") for m, *_ in jobs}
+        self.every_box.configure(state="disabled")
+        self.plan.begin([m.name for m, *_ in jobs])
         self._draw()
-        threading.Thread(target=self._work, args=(jobs, self.host, app.hardware, options), daemon=True).start()
+        threading.Thread(target=self._work, args=(jobs, self.host, app.hardware), daemon=True).start()
 
-    def _work(self, jobs, host, hw, options):
+    def _work(self, jobs, host, hw):
         """Runs in a worker thread, so everything on screen goes through app.call."""
         call, started, done = self.app.call, time.monotonic(), 0
-        for number, (model, context, current) in enumerate(jobs, start=1):
+        for number, (model, context, current, options) in enumerate(jobs, start=1):
             if self.stop_event.is_set():
                 break
             self.skip_event.clear()
             call(lambda n=model.name: self._begin(n))
 
-            def on_start(options, why, number=number, name=model.name):
-                text = f"Model {number} of {len(jobs)}, {name}: trying {tuning.describe(options)}…"
-                call(lambda: self._say(text))
+            def on_step(step_id, state, detail, number=number, name=model.name):
+                call(lambda: self._step(f"Model {number} of {len(jobs)}, {name}", name, step_id, state, detail))
             try:
                 result = tuning.autotune(
-                    host, model, hw, context, current, on_start=on_start, **{
-                        **options, "up_to": options["up_to"] and max(options["up_to"], context)},
+                    host, model, hw, context, current, on_step=on_step, **options,
                     should_stop=lambda: self.stop_event.is_set() or self.skip_event.is_set())
             except Cancelled:
                 if not self.stop_event.is_set():
-                    call(lambda n=model.name: self._set(n, "Skipped"))
+                    call(lambda n=model.name: self._ended(n, "Skipped"))
                 continue
             except Exception as e:  # one broken model must not end the whole run
-                call(lambda n=model.name, e=e: self._set(n, f"Failed. {e}", "error"))
+                call(lambda n=model.name, e=e: self._ended(n, f"Failed. {e}", "error"))
                 continue
             done += bool(result["best"])
-            call(lambda m=model, r=result: self._result(m, r))
+            call(lambda m=model, r=result, c=context, own=current, o=options: self._result(m, r, c, own, o))
         call(lambda: self._finished(done, len(jobs), time.monotonic() - started))
 
     def _begin(self, name):
@@ -207,16 +255,32 @@ class AutoTuneManyDialog(tk.Toplevel):
         if self.winfo_exists() and not self.stop_event.is_set():
             self.skip_btn.configure(state="normal")
 
-    def _result(self, model, result):
+    def _ended(self, name, text, tag=""):
+        self._set(name, text, tag)
+        if self.winfo_exists():
+            self.plan.settle(name)
+
+    def _step(self, where, name, step_id, state, detail):
+        if self.winfo_exists():
+            self.plan.step(name, step_id, state, detail)
+            if state == "running" and not self.stop_event.is_set():
+                self._say(f"{where}: trying {tuning.describe(detail)}…")
+
+    def _result(self, model, result, context, current, options):
+        tested = any(t["speed"] for t in result["trials"])
+        result, _added = merged(self.app, model, result, context, current, options)
         best = result["best"]
         if not best:
-            self._set(model.name, "Nothing worked. Try less context", "error")
+            self._set(model.name, "No test had enough context" if tested else "Nothing worked. Try less context",
+                      "error")
             return
         self.app.store_measurement(model, result)
         self.found[model.name] = best["options"]
         self.chosen.discard(model.name)  # what stays ticked can be started again
         same = best["options"] == (self.app.tuning.get(model.name) or {})
         self._set(model.name, "Done: your settings are best" if same else "Done", "best")
+        if self.winfo_exists():
+            self.plan.mark(model.name, best["options"])
 
     def _finished(self, done, total, seconds):
         stopped = self.stop_event.is_set()
@@ -228,6 +292,8 @@ class AutoTuneManyDialog(tk.Toplevel):
             self.app.notify(text, "info")
             return
         self.options.enable(True)
+        self.every_box.configure(state="normal")
+        self.plan.end()
         self._draw()
         self._say(text, ui.OK if done == total else ui.WARN)
 

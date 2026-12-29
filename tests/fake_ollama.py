@@ -13,6 +13,7 @@ class FakeOllama:
     def __init__(self, speed=lambda options: 10.0, vram=lambda options: 0, reply=None):
         self.speed, self.vram, self.reply = speed, vram, reply
         self.models = ["tiny:1b", "other:2b"]
+        self.tokens = lambda prompt: 3000  # how many tokens a prompt has
         self.shown = {}      # model -> what /api/show adds
         self.break_create = False
         self.deleted, self.requests, self.loaded = [], [], {}
@@ -84,13 +85,14 @@ class FakeOllama:
                 fake.loaded = {"name": body["model"], "size": fake.vram(options) + 100, "size_vram": fake.vram(options),
                                "context_length": options.get("num_ctx", 8192)}
                 found = re.search(r"opens with code (\d+)", prompt)
-                text = (fake.reply(prompt) if fake.reply else None) or (
+                codes = " ".join(re.findall(r"code of the \w+ is (\d+)", prompt))
+                text = (fake.reply(prompt) if fake.reply else None) or codes or (
                     found.group(1) if found else CODE if "is_palindrome" in prompt
                     else "Aldervale grew after the railway came." if "Aldervale" in prompt
                     else "Paris.")
                 self._send({"response": text}, {"done": True, "done_reason": "stop",
                     "eval_count": 100, "eval_duration": int(100 / speed * 1e9),
-                    "prompt_eval_count": 3000, "prompt_eval_duration": 10**9,
+                    "prompt_eval_count": fake.tokens(prompt), "prompt_eval_duration": 10**9,
                     "total_duration": 2 * 10**9, "load_duration": 10**8})
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
