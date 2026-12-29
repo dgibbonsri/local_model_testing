@@ -6,7 +6,7 @@ import unittest
 from unittest import mock
 
 from model_testing import full_context as full
-from model_testing.ollama_client import Cancelled, generate, list_models
+from model_testing.ollama_client import Cancelled, generate, list_models, OllamaError
 from tests.fake_ollama import FakeOllama
 
 MINE = {"num_ctx": 8192, "num_thread": 8}
@@ -106,3 +106,14 @@ class FullContext(unittest.TestCase):
             with self.assertRaises(Cancelled):
                 generate(fake.host, "tiny:1b", "Hi", should_stop=lambda: time.monotonic() - started > 0.5)
             self.assertLess(time.monotonic() - started, 2)
+
+    def test_waits_no_longer_than_the_time_limit(self):
+        def slow(_options):
+            time.sleep(3)
+            return 10.0
+        with FakeOllama(slow) as fake:
+            started = time.monotonic()
+            with self.assertRaisesRegex(OllamaError, "no reply within 1 s"):
+                generate(fake.host, "tiny:1b", "Hi", timeout=1, should_stop=lambda: False)
+            self.assertLess(time.monotonic() - started, 2)
+            self.assertEqual(generate(fake.host, "tiny:1b", "Hi", should_stop=lambda: False).text, "Paris.")

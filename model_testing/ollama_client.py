@@ -6,7 +6,6 @@ import http.client
 import json
 import re
 import socket
-import threading
 import time
 import urllib.request
 import urllib.error
@@ -103,57 +102,50 @@ def list_models(host: str = "http://localhost:11434", timeout: float = 30.0) -> 
     return models
 
 
-@contextlib.contextmanager
 def _stoppable(should_stop):
-    """An opener whose connection is cut once should_stop() is true, even while Ollama is still silent.
+    """An opener that checks should_stop() while it waits for data, and then raises Cancelled.
 
     A model that loads or reads a long text sends nothing for minutes. Ollama stops when we hang up.
     """
-    sockets, done = [], threading.Event()
+    class Socket(socket.socket):
+        def recv_into(self, *args):
+            limit = self.gettimeout()
+            end = None if limit is None else time.monotonic() + limit
+            self.settimeout(0.3 if limit is None else min(0.3, limit))
+            try:
+                while True:
+                    try:
+                        return super().recv_into(*args)
+                    except TimeoutError:
+                        if should_stop():
+                            raise Cancelled() from None
+                        if end is not None and time.monotonic() >= end:
+                            raise
+            finally:
+                self.settimeout(limit)
 
     class Connection(http.client.HTTPConnection):
         def connect(self):
             super().connect()
-            sockets.append(self.sock)
+            limit = self.sock.gettimeout()
+            self.sock = Socket(fileno=self.sock.detach())
+            self.sock.settimeout(limit)
 
     class Handler(urllib.request.HTTPHandler):
         def http_open(self, req):
             return self.do_open(Connection, req)
 
-    def watch():
-        while not done.wait(0.3):
-            if should_stop():
-                for sock in sockets:
-                    with contextlib.suppress(OSError):
-                        sock.shutdown(socket.SHUT_RDWR)
-                if sockets:
-                    return
-    if should_stop:
-        threading.Thread(target=watch, daemon=True).start()
-    try:
-        yield urllib.request.build_opener(Handler)
-    finally:
-        done.set()
+    return urllib.request.build_opener(Handler) if should_stop else urllib.request.build_opener()
 
 
 def generate(host: str, model: str, prompt: str, timeout: float = 180.0,
              options: dict | None = None, should_stop=None) -> GenerateResult:
     """Stream a generation; capture TTFT from the first chunk.
 
-    `should_stop` is polled all the time, from another thread; closing the stream makes Ollama stop too.
+    `should_stop` is polled all the time, also while waiting; closing the stream makes Ollama stop too.
     """
     if should_stop and should_stop():
         raise Cancelled()
-    try:
-        with _stoppable(should_stop) as opener:
-            return _generate(opener, host, model, prompt, timeout, options, should_stop)
-    except OllamaError:
-        if should_stop and should_stop():
-            raise Cancelled() from None
-        raise
-
-
-def _generate(opener, host, model, prompt, timeout, options, should_stop) -> GenerateResult:
     payload = {
         "model": model,
         "prompt": prompt,
@@ -173,7 +165,7 @@ def _generate(opener, host, model, prompt, timeout, options, should_stop) -> Gen
 
     t0 = time.perf_counter()
     try:
-        with opener.open(req, timeout=timeout) as resp:
+        with _stoppable(should_stop).open(req, timeout=timeout) as resp:
             for raw in resp:  # NDJSON stream
                 if should_stop and should_stop():
                     raise Cancelled()
