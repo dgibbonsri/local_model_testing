@@ -11,19 +11,26 @@ without internet, and manages the Pi coding agent.
 ## Quick start
 
 **App (recommended):** double-click `launch.bat` on Windows or run
-`./launch.sh` on Linux/macOS. It has five pages:
+`./launch.sh` on Linux/macOS. Its pages:
 
-- **Benchmarks** - tick the models and prompts to test, then Run benchmark. Shows progress, a
-  time estimate from earlier runs and an optional log. Stop ends a benchmark early and saves the
-  models that finished. Your choices are remembered for next time.
-- **Results** - every run from every saved benchmark in one sortable table, with the
-  settings used and the change since the model's previous comparable run. Pick a
-  model to compare only its runs, or a benchmark to see its leaderboard. Point at a heading
-  to see what it means, and select a row for everything about that run. In a small window some columns
-  are left out; **More** shows them all, copies the details, or deletes a benchmark. Cards at the top name the best model for quick
-  chat, coding, best answers and long documents; click one to see its runs. "Speed over time" charts a model
-  across benchmarks, and "Edit note" labels a benchmark with what you changed. In the Change
-  column, ≈ means the difference is within normal variation and may be chance.
+- **Home** - what is set up on this computer, with links to where each thing can be changed: its CPU, GPU and memory;
+  whether Ollama, Python, Node.js and Pi are installed; Ollama's settings and models; and your Pi setup. For each
+  model it shows the context, CPU threads and GPU layers that programs really get from Ollama, and whether auto-tune
+  found those to be the fastest. The line at the top names the most useful thing to do next. Free memory and
+  loaded models are looked up every 10 seconds while you use the page.
+- **Tests** - two pages, Benchmarks and Results:
+  - **Benchmarks** - tick the models and prompts to test, then Run benchmark. Shows progress, a
+    time estimate from earlier runs and an optional log. Stop ends a benchmark early and saves the
+    models that finished. Your choices are remembered for next time.
+  - **Results** - every run from every saved benchmark in one sortable table, with the
+    settings used and the change since the model's previous comparable run. Pick a
+    model to compare only its runs, or a benchmark to see its leaderboard. Point at a heading
+    to see what it means, and select a row for everything about that run. In a small window some columns
+    are left out; **Show all columns** shows them. Buttons above the
+    details copy them, open the data folder or delete the benchmark. Cards at the top name the best model for quick
+    chat, coding, best answers and long documents; click one to see its runs. "Speed over time" charts a model
+    across benchmarks, and "Edit note" labels a benchmark with what you changed. In the Change
+    column, ≈ means the difference is within normal variation and may be chance.
 - **Tuning** - settings per model with recommendations, plus copyable commands for
   Ollama's server settings (see [Tuning](#tuning)). Auto-tune shows the tests it
   plans for a model, usually about 10, and offers to save the fastest settings. Its result also becomes the
@@ -178,7 +185,7 @@ The **Pi** page works on the Pi installation in `~/.pi/agent` (or `PI_CODING_AGE
   Only skills installed with this app can be updated by it. Skills can tell Pi to run programs, so only
   install ones you trust.
 - **Update Pi** appears when there is a newer version. The page asks npm for the newest versions of Pi and your
-  packages once each time the app runs; **More** > "Check for updates" asks again. If Pi is missing, the page
+  packages once each time the app runs; "Check for updates" asks again. If Pi is missing, the page
   offers **Install Pi**, which uses the copy in the offline folder or else downloads one, and **Download for
   later**. Both are also under **Models** > "Programs", for any kind of computer.
 - **Offline folder** - save Pi, packages and skills for a computer without internet, and install them there.
@@ -196,7 +203,7 @@ The **Pi** page works on the Pi installation in `~/.pi/agent` (or `PI_CODING_AGE
 
 ### Pi's folders
 If `PI_CODING_AGENT_DIR` (settings) or `PI_CODING_AGENT_SESSION_DIR` (chats) moves Pi's files, the app
-follows. **More** > "Change Pi's folders…" shows where each one is set and changes it: on Windows in your user
+follows. "Change Pi's folders…" at the top of the page shows where each one is set and changes it: on Windows in your user
 environment variables, elsewhere in your shell's startup file (such as `~/.bashrc`). It offers to copy
 your settings to a new, empty folder and leaves the originals. Pi itself stays where it is installed.
 Open a new terminal afterwards. A folder given only with `pi --agent-dir` can't be detected.

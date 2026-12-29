@@ -1,0 +1,140 @@
+"""What the Home page says about this computer's setup. No window code, so it can be tested."""
+from __future__ import annotations
+
+import os
+import shutil
+import sys
+from typing import NamedTuple
+
+from . import tuning
+from .ollama_client import built_in, context_of, too_old
+
+CLOSE = 0.97  # within 3% counts as equally fast, as in auto-tune
+
+
+class Status(NamedTuple):
+    text: str
+    tag: str            # row color of ui.Table: "best", "warn", "error" or "muted"
+    about: str          # the same in a sentence or two
+    speed: float | None = None  # measured with exactly the settings in use
+
+
+def in_use(shown: dict) -> dict:
+    """The settings every program gets from an installed model. Those Ollama decides are left out."""
+    found = {"num_ctx": context_of(shown), **{key: built_in(shown, key) for key in ("num_gpu", "num_thread")}}
+    return {key: value for key, value in found.items() if value is not None}
+
+
+def model_status(used: dict | None, measured: dict | None, still_counts: bool) -> Status:
+    """How well the settings in use were tested. `still_counts`: is the auto-tune result not outdated?"""
+    if used is None:
+        return Status("Unknown", "muted", "Ollama did not say which settings this model has.")
+    if not measured:
+        return Status("Not tuned", "warn", "No settings were measured for this model yet. Auto-tune finds the fastest.")
+    if not still_counts:
+        return Status("Tune again", "warn", "Its auto-tune result no longer counts, because the model or the "
+                                            "computer changed or it ran out of memory since.")
+    size = used.get("num_ctx")
+    trial = next((t for t in measured["trials"] if t["options"] == used), None)
+    if trial and not trial["speed"]:
+        return Status("Failed when tested", "error", "These settings did not work during auto-tune.")
+    best = tuning.tested_sizes(measured).get(size)
+    if not best:
+        return Status("Context not tested", "warn", (f"Auto-tune did not try a context of {size:,}" if size else
+                      "The context is not known") + ", so the best settings for it are not known.")
+    fastest = f"{tuning.describe(best['options'])} was the fastest with this context, at {best['speed']:.1f} tok/s"
+    if not trial:
+        return Status("Not the tuned settings", "warn", f"These exact settings were not tested. {fastest}.")
+    if trial["speed"] < CLOSE * best["speed"]:
+        return Status("Can be faster", "warn", f"{fastest}; these settings reached {trial['speed']:.1f}.", trial["speed"])
+    return Status("✓ Optimised", "best", "The fastest that auto-tune found with this context.", trial["speed"])
+
+
+class App(NamedTuple):
+    key: str
+    name: str
+    state: str     # "ok", "update", "needed", "optional" or "looking"
+    version: str
+    about: str
+    action: str    # text of its link, "" for none
+
+
+def apps(installed: dict, newest: dict) -> list[App]:
+    """The programs this setup is made of. `installed`: program -> programs.Installed, `newest`: -> version."""
+    pi, found = installed.get("pi"), []
+    has_pi = bool(pi and pi.version)
+    for key, name, about in (("ollama", "Ollama", "Runs the models"), ("python", "Python", "Runs this app"),
+                             ("node", "Node.js", "Needed by Pi" if has_pi else "Comes with Pi"),
+                             ("pi", "Pi", "Coding agent, optional")):
+        here, new = installed.get(key), newest.get(key, "")
+        if not here:
+            found.append(App(key, name, "looking", "", "Looking…", ""))
+        elif not here.version:
+            needed = key == "ollama" or key == "node" and has_pi
+            found.append(App(key, name, "needed" if needed else "optional", "Not installed", about, "Install"))
+        else:
+            version = "Installed" if here.version == "?" else here.version
+            older = here.version != "?" and too_old(here.version, new)
+            found.append(App(key, name, "update" if older else "ok", version,
+                             f"{new} is available" if older else about, "Update" if older else "Manage"))
+    ollama = installed.get("ollama")
+    if (sys.platform.startswith("linux") and ollama and not ollama.version and sys.version_info < (3, 14)
+            and not shutil.which("zstd")):
+        found.append(App("zstd", "zstd", "needed", "Not installed", "Needed to install Ollama. Use your system's packages", ""))
+    if os.name == "nt" and has_pi and not _find_git():
+        found.append(App("git", "Git", "needed", "Not found", "Needed by Pi on Windows", "Web page"))
+    return found
+
+
+def _find_git() -> bool:
+    usual = [os.path.join(os.environ.get(name, ""), *parts) for name, parts in (
+        ("ProgramFiles", ("Git", "cmd", "git.exe")), ("LOCALAPPDATA", ("Programs", "Git", "cmd", "git.exe")))]
+    return bool(shutil.which("git")) or any(os.path.isfile(path) for path in usual)
+
+
+def attention(found_apps: list[App], connected: bool | None, models: int, untuned: int,
+              pi_short: int) -> tuple[str, str, str]:
+    """The most useful thing to do now: (text, link text, what the link does), or empty texts.
+
+    `connected` is None while Ollama is being asked. `untuned`: models whose status is a warning.
+    `pi_short`: models that get more text from Pi than Ollama reads.
+    """
+    missing = next((a for a in found_apps if a.state == "needed"), None)
+    if missing:
+        return f"{missing.name} is not installed. {missing.about}.", missing.action, f"app:{missing.key}"
+    if connected is None:
+        return "", "", ""
+    if not connected:
+        return "Ollama is not answering. Start it, then try again.", "Try again", "refresh"
+    if not models:
+        return "No models are installed yet.", "Add a model", "add"
+    if pi_short:
+        return (f"Pi may send {_count(pi_short, 'model')} more than Ollama reads, so the rest is lost.",
+                "Fix in Pi", "pi:models")
+    if untuned:
+        return f"{untuned} of {models} models may not use the best settings.", "Show", "show"
+    updates = [a.name for a in found_apps if a.state == "update"]
+    if updates:
+        return f"Updates are available: {', '.join(updates)}.", "Show", "programs"
+    return "", "", ""
+
+
+def _count(number: int, what: str) -> str:
+    return f"{number} {what}{'' if number == 1 else 's'}"
+
+
+def server_line(items: dict) -> str:
+    """Ollama's server settings in a few words. `items` is what launcher.py keeps in settings_items."""
+    def value(name):
+        return (items.get(name) or {}).get("value")
+    flash, context = value("OLLAMA_FLASH_ATTENTION"), value("OLLAMA_CONTEXT_LENGTH")
+    return " · ".join((
+        f"Flash attention {'default' if not flash else 'off' if flash.lower() in ('0', 'false') else 'on'}",
+        f"KV cache {value('OLLAMA_KV_CACHE_TYPE') or 'default'}",
+        f"Default context {f'{int(context):,}' if context and context.isdigit() else 'default'}",
+        f"Parallel {value('OLLAMA_NUM_PARALLEL') or 'default'}"))
+
+
+def short_list(names: list[str], most: int = 5) -> str:
+    more = len(names) - most
+    return ", ".join(names[:most]) + (f" and {more} more" if more > 0 else "")

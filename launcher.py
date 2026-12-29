@@ -21,6 +21,7 @@ from model_testing import catalog, full_context, programs, tuning, ui
 from model_testing.autotune_dialog import AutoTuneDialog
 from model_testing.autotune_many import AutoTuneManyDialog
 from model_testing.full_context_dialog import FullContextDialog
+from model_testing.home_page import HomePage
 from model_testing.max_context_dialog import MaxContextDialog
 from model_testing.metrics import (
     best_picks, change_percent, current_smartness, expected_seconds, fmt_duration, fmt_gpu,
@@ -35,6 +36,7 @@ from model_testing.runner import count_steps, run_model
 from model_testing.server_settings import collect_ollama_settings, command_note, setting_commands
 
 DEFAULT_HOST = "http://localhost:11434"
+TEST_PAGES = {"run": "Benchmarks", "results": "Results"}
 ALL_BENCHMARKS, ALL_MODELS = "All benchmarks", "All models"
 UNREADABLE = (OSError, ValueError, KeyError, TypeError, AttributeError)
 
@@ -77,7 +79,7 @@ class LauncherApp(tk.Tk):
         width = min(self.px(1120), int(self.winfo_screenwidth() * 0.95))
         height = min(self.px(800), int(self.winfo_screenheight() * 0.88))
         self.geometry(f"{width}x{height}")
-        self.minsize(min(self.px(980), width), min(self.px(680), height))
+        self.minsize(min(self.px(980), width), min(self.px(740), height))
         ui.apply_theme(self, self.ui_scale)
 
         self.events: queue.Queue = queue.Queue()  # worker threads -> main thread
@@ -87,6 +89,7 @@ class LauncherApp(tk.Tk):
         self.host = DEFAULT_HOST   # host the model list came from
         self.shown = {}            # (host, refresh, model) -> Ollama's description of the model
         self.refresh_id = 0        # so a slow, outdated reply is ignored
+        self.connected = None      # does Ollama answer? None while asking
         self.running = False
         self.stop_event = threading.Event()
         self.reports = {}          # benchmark folder -> loaded report, newest first
@@ -109,6 +112,7 @@ class LauncherApp(tk.Tk):
         self.reload_reports()
         self.load_server_settings()
         self.refresh_models()
+        self.models_page.look_for_programs(online=False)
         self.protocol("WM_DELETE_WINDOW", self.quit_app)
         self.bind("<F5>", lambda _e: self.refresh_models())
         self.bind("<Control-Return>", lambda _e: self.start_run())
@@ -125,8 +129,8 @@ class LauncherApp(tk.Tk):
         header.pack(fill="x")
         ttk.Label(header, text=APP_NAME, style="Title.TLabel").pack(side="left", padx=(0, px(14)))
         self.nav = {}
-        for key, label in (("run", "Benchmarks"), ("results", "Results"), ("tuning", "Tuning"),
-                           ("models", "Models"), ("pi", "Pi")):
+        for key, label in (("home", "Home"), ("models", "Models"), ("tuning", "Tuning"), ("pi", "Pi"),
+                           ("tests", "Tests")):
             btn = ttk.Button(header, text=label, width=ui.button_width(self, label),
                              command=lambda k=key: self.show_page(k))
             btn.pack(side="left", padx=(0, px(4)))
@@ -145,25 +149,41 @@ class LauncherApp(tk.Tk):
                                 padding=(px(16), px(4), px(16), px(8)))
         self.status.pack(side="bottom", fill="x")
 
-        body = ttk.Frame(self, padding=(px(16), px(4), px(16), 0))
+        self.tests_bar = ttk.Frame(self, padding=(px(16), 0, px(16), px(6)))  # shown on the pages about tests
+        self.last_test = "run"
+        self.tests_nav = {}
+        for key, label in TEST_PAGES.items():
+            self.tests_nav[key] = ttk.Button(self.tests_bar, text=label, command=lambda k=key: self.show_page(k))
+            self.tests_nav[key].pack(side="left", padx=(0, px(4)))
+        body = self.body = ttk.Frame(self, padding=(px(16), px(4), px(16), 0))
         body.pack(fill="both", expand=True)
         body.rowconfigure(0, weight=1)
         body.columnconfigure(0, weight=1)
         self.pages = {}
         for key, build in (("run", self._build_run), ("results", self._build_results),
                            ("tuning", self._build_tuning), ("models", self._build_models),
-                           ("pi", self._build_pi)):
+                           ("pi", self._build_pi), ("home", self._build_home)):  # home shows what the others know
             page = ttk.Frame(body)
             page.grid(row=0, column=0, sticky="nsew")
             build(page)
             self.pages[key] = page
-        self.show_page("run")
+        self.show_page("home")
 
     def show_page(self, key: str):
+        if key == "tests":
+            key = self.last_test
         self.page = key
         self.pages[key].tkraise()
-        for name, btn in self.nav.items():
-            btn.configure(style="NavOn.TButton" if name == key else "Nav.TButton")
+        if key in TEST_PAGES:
+            self.last_test = key
+            self.tests_bar.pack(fill="x", before=self.body)
+        else:
+            self.tests_bar.pack_forget()
+        for name, btn in {**self.nav, **self.tests_nav}.items():
+            on = name == key or name == "tests" and key in TEST_PAGES
+            btn.configure(style="NavOn.TButton" if on else "Nav.TButton")
+        if key == "home":
+            self.home_page.opened()
         if key == "pi":
             self.pi_page.refresh()  # Pi may have changed its files
 
@@ -174,6 +194,15 @@ class LauncherApp(tk.Tk):
     def _build_pi(self, page):
         self.pi_page = PiPage(page, self)
         self.pi_page.pack(fill="both", expand=True)
+
+    def _build_home(self, page):
+        self.home_page = HomePage(page, self)
+        self.home_page.pack(fill="both", expand=True)
+
+    def draw_home(self):
+        """Something that the Home page shows has changed."""
+        if "home" in self.pages:
+            self.home_page.draw_soon()
 
     def call(self, function):
         """Run something on the main thread; safe to use from worker threads."""
@@ -197,8 +226,10 @@ class LauncherApp(tk.Tk):
         state = "disabled" if on else "normal"
         self.run_btn.configure(state=state)
         self.refresh_btn.configure(state=state)
+        self.delete_btn.configure(state="disabled" if on or not self.report else "normal")
         if not on:
             self._update_run_summary()
+        self.draw_home()
 
     def notify(self, text: str, kind: str = "info"):
         """Show a message in the status bar."""
@@ -441,11 +472,8 @@ class LauncherApp(tk.Tk):
         self.model_picker = ttk.Combobox(top, state="readonly", width=20)
         self.model_picker.pack(side="left")
         self.model_picker.bind("<<ComboboxSelected>>", lambda _e: self._pick_model())
-        self.results_menu = ui.menu(self, (
-            ("Copy details", self.copy_details), ("Open data folder", self.open_folder),
-            ("Show all columns", self.toggle_columns), ("Delete this benchmark…", self.delete_benchmark)))
-        self.results_more = ttk.Button(top, text="More  ▾", command=self.open_results_menu)
-        self.results_more.pack(side="right")
+        self.columns_btn = ttk.Button(top, text="Show all columns", command=self.toggle_columns)
+        self.columns_btn.pack(side="right")
 
         picks = ttk.Frame(page)
         picks.pack(fill="x", pady=(0, px(10)))
@@ -496,8 +524,13 @@ class LauncherApp(tk.Tk):
             self.detail_nav[key] = ttk.Button(tabs, text=label,
                                               command=lambda k=key: self.show_detail(k))
             self.detail_nav[key].pack(side="left", padx=(0, px(4)))
-        self.note_btn = ttk.Button(tabs, text="Edit note…", command=self.edit_note)
-        self.note_btn.pack(side="right")
+        self.delete_btn, self.folder_btn, self.copy_btn, self.note_btn = self.result_buttons = [
+            ttk.Button(tabs, text=text, command=command, style=style) for text, command, style in (
+                ("Delete benchmark…", self.delete_benchmark, "Danger.TButton"),
+                ("Open data folder", self.open_folder, "TButton"), ("Copy details", self.copy_details, "TButton"),
+                ("Edit note…", self.edit_note, "TButton"))]
+        for button in self.result_buttons:
+            button.pack(side="right", padx=(px(6), 0))
         self.detail = ui.text_box(detail, self, height=9)
         self.chart = ui.SpeedChart(detail, self, px)
         self.show_detail("text")
@@ -701,8 +734,10 @@ class LauncherApp(tk.Tk):
         path, s = self.board_runs.get(self.board.selected()) or (None, None)
         self.report = self.reports.get(path)
         state = "normal" if s else "disabled"
-        self.results_more.configure(state=state)
-        self.note_btn.configure(state=state)
+        for button in self.result_buttons:
+            button.configure(state=state)
+        if self.running:
+            self.delete_btn.configure(state="disabled")
         self._draw_chart()
         if not s:
             ui.set_text(self.detail, [("Run a benchmark to see results here.", "muted")])
@@ -781,15 +816,9 @@ class LauncherApp(tk.Tk):
                       (s["recommended"]["reason"], "muted")]
         ui.set_text(self.detail, parts)
 
-    def open_results_menu(self):
-        button = self.results_more
-        self.results_menu.entryconfigure(2, label="Fit columns to the window" if not self.board.fitted
-                                         else "Show all columns")
-        self.results_menu.entryconfigure(3, state="disabled" if self.running else "normal")
-        self.results_menu.tk_popup(button.winfo_rootx(), button.winfo_rooty() + button.winfo_height())
-
     def toggle_columns(self):
         self.board.fit(not self.board.fitted)
+        self.columns_btn.configure(text="Show all columns" if self.board.fitted else "Fit columns to window")
 
     def copy_details(self):
         self.clipboard_clear()
@@ -1015,6 +1044,7 @@ class LauncherApp(tk.Tk):
         self.pi_page.refresh()
         self._draw_picks()
         self._draw_models()
+        self.draw_home()
 
     def _show_tuning(self):
         name = self.tuning_table.selected()
@@ -1135,7 +1165,8 @@ class LauncherApp(tk.Tk):
             self._store_tuning({n: rec.options for n, rec in self.recommended.items()},
                                "All models now use their recommended settings.")
 
-    def open_autotune(self):
+    def open_autotune(self, context=None):
+        """For the model selected on the Tuning page; `context` is the size to start with."""
         model = next((m for m in self.models if m.name == self.tuning_table.selected()), None)
         problem = self.busy_reason()
         if not model:
@@ -1146,7 +1177,7 @@ class LauncherApp(tk.Tk):
             self.notify(problem, "warn")
             return
         self.pi_page.measure()
-        AutoTuneDialog(self, model)
+        AutoTuneDialog(self, model, context)
 
     def open_autotune_many(self):
         problem = self.busy_reason()
@@ -1218,6 +1249,7 @@ class LauncherApp(tk.Tk):
         self.host_var.set(host)
         self.refresh_id += 1
         ticket = self.refresh_id
+        self.connected = None
         self.dot.configure(foreground=ui.WARN)
         self.notify(f"Connecting to {host}…")
 
@@ -1234,8 +1266,10 @@ class LauncherApp(tk.Tk):
             return
         self.host, self.models = host, models
         self.live = {}
+        self.connected = True
         self.dot.configure(foreground=ui.OK)
         self._refresh_tuning()
+        self.home_page.look()
         if models:
             self.notify(message or f"Connected. {len(models)} models installed.",
                         "ok" if message else "info")
@@ -1245,7 +1279,9 @@ class LauncherApp(tk.Tk):
     def _on_models_failed(self, payload):
         ticket, host, error = payload
         if ticket == self.refresh_id:
+            self.connected = False
             self.dot.configure(foreground=ui.ERR)
+            self.draw_home()
             if tuning.is_local(host) and not programs.find_ollama():
                 self.notify("Ollama is not installed on this computer. Install it under Models > Programs.", "error")
             else:

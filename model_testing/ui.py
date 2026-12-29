@@ -85,6 +85,9 @@ def apply_theme(root: tk.Tk, scale: float) -> None:
            foreground=[("disabled", "#5d6875")], bordercolor=[("disabled", LINE)],
            lightcolor=[("disabled", CARD2)], darkcolor=[("disabled", CARD2)])
     st.configure("Danger.TButton", foreground=ERR)
+    st.configure("Link.TButton", background=CARD, foreground=BLUE, bordercolor=CARD, lightcolor=CARD,
+                 darkcolor=CARD, padding=(px(6), px(1)), width=0)
+    st.map("Link.TButton", background=[("disabled", CARD), ("active", CARD2)], bordercolor=[("focus", ACCENT)])
     for name, fg in (("Nav.TButton", MUTED), ("NavOn.TButton", TEXT)):
         on = name == "NavOn.TButton"
         color = CARD2 if on else BG
@@ -169,15 +172,6 @@ def wrap(label: ttk.Label, container) -> None:
     container.bind("<Configure>", fit, add="+")
 
 
-def menu(parent, entries) -> tk.Menu:
-    """A pop-up menu from (label, command) pairs."""
-    made = tk.Menu(parent, tearoff=False, background=CARD2, foreground=TEXT, activebackground=SELECT,
-                   activeforeground=TEXT, disabledforeground=MUTED, borderwidth=1, relief="flat")
-    for label, command in entries:
-        made.add_command(label=label, command=command)
-    return made
-
-
 def show_buttons(buttons, wanted, **place) -> None:
     """Pack only the wanted ones of these buttons, in this order."""
     wanted = [b for b in buttons if b in wanted]
@@ -248,6 +242,9 @@ TIPS = {
     "Context used": "Estimated tokens this package adds to every request, before you type anything.",
     "Left for the chat": "Context minus what Pi, your packages and skills use by themselves (estimate).",
     "Context": "Tokens Pi may send to the model at once.",
+    "Context in use": "Tokens the model reads at most when a program doesn't ask for another number, as Pi doesn't.",
+    "CPU threads": "Stored in the model, for every program. auto = Ollama decides.",
+    "GPU layers": "Layers of the model on the GPU, stored in the model, for every program. auto = Ollama decides.",
 }
 
 

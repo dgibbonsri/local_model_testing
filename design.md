@@ -75,6 +75,8 @@ python -m model_testing [--host URL] [--runs N] [--timeout SEC]
   `pi install` do the installing, so the result equals an online install.
 - `model_testing/skills.py` — Pi's skills: finds installed ones, searches skills.sh, downloads from
   GitHub, copies to and from the offline folder.
+- `model_testing/home.py` — what the Home page says: the settings each model really has in Ollama against what auto-tune
+  measured, the state of the needed programs, and the most useful thing to do next. `home_page.py` shows it.
 - `launcher.py`, `ui.py`, `models_page.py`, `pi_page.py`, `pi_dialogs.py`, `skills_page.py`, `autotune_dialog.py`, `autotune_many.py`, `autotune_plan.py`, `full_context_dialog.py`, `max_context_dialog.py` — desktop app.
 - `tests/` — unit tests with a fake Ollama server.
 - `model_testing/metrics.py` — aggregation, noise threshold and best model per job.

@@ -215,21 +215,26 @@ def generate(host: str, model: str, prompt: str, timeout: float = 180.0,
 
 
 def loaded_model(host: str, name: str, file_bytes: int = 0) -> dict | None:
-    """Where Ollama put a loaded model: total and GPU bytes, and its real context size.
+    """Where Ollama put a loaded model: total and GPU bytes, and its real context size."""
+    return loaded_models(host, {name: file_bytes}).get(name)
+
+
+def loaded_models(host: str, file_sizes: dict[str, int]) -> dict[str, dict]:
+    """Where Ollama put each model that is in memory now, by name.
 
     Ollama's total leaves out weights the CPU reads straight from the model file, so a split
-    model can look as if it is all on the GPU. The file size corrects that.
+    model can look as if it is all on the GPU. The size of the file corrects that.
     """
     body, _ = _request_json("GET", f"{host}/api/ps", timeout=10)
+    found = {}
     for m in json.loads(body).get("models") or []:
-        if name in (m.get("name"), m.get("model")):
-            size, vram = m.get("size") or 0, m.get("size_vram") or 0
-            # Even with every layer on the GPU, a small part of the file stays off it.
-            if not (vram >= 0.99 * size and vram >= 0.85 * file_bytes):
-                size = max(size, file_bytes)
-            return {"size_bytes": size, "vram_bytes": vram,
-                    "context_length": m.get("context_length")}
-    return None
+        name = next((n for n in (m.get("name"), m.get("model")) if n in file_sizes), m.get("name"))
+        size, vram, file_bytes = m.get("size") or 0, m.get("size_vram") or 0, file_sizes.get(name, 0)
+        # Even with every layer on the GPU, a small part of the file stays off it.
+        if not (vram >= 0.99 * size and vram >= 0.85 * file_bytes):
+            size = max(size, file_bytes)
+        found[name] = {"size_bytes": size, "vram_bytes": vram, "context_length": m.get("context_length")}
+    return found
 
 
 def block_count(host: str, name: str) -> int | None:

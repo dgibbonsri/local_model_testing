@@ -80,7 +80,7 @@ def merged(app, model, result: dict, context: int, current: dict, options: dict)
 
 
 class AutoTuneDialog(tk.Toplevel):
-    def __init__(self, app, model):
+    def __init__(self, app, model, context=None):
         super().__init__(app)
         self.app, self.model = app, model
         self.current = dict(app.tuning.get(model.name) or {})
@@ -102,7 +102,7 @@ class AutoTuneDialog(tk.Toplevel):
             "result becomes the recommendation. Your own settings change only if you save."))
         ui.wrap(about, box)
         about.pack(anchor="w")
-        self.options = TuneOptions(box, app, self.current.get("num_ctx") or 8192, model.context_length)
+        self.options = TuneOptions(box, app, context or self.current.get("num_ctx") or 8192, model.context_length)
         self.options.pack(fill="x", pady=px(8))
         self.options.on_change(self._changed_options)
         bottom = ttk.Frame(box, style="Plain.TFrame")

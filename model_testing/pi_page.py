@@ -8,8 +8,8 @@ from concurrent.futures import ThreadPoolExecutor
 from tkinter import messagebox, ttk
 import tkinter as tk
 
-from . import catalog, pi, pi_context, pi_offline, pi_places, skills, tuning, ui
-from .ollama_client import OllamaError, context_of, show_model, store_options
+from . import catalog, home, pi, pi_context, pi_offline, pi_places, skills, tuning, ui
+from .ollama_client import OllamaError, show_model, store_options
 from .pi_dialogs import ContextDialog, FoldersDialog, ServerDialog
 from .skills_page import SkillLists
 
@@ -40,6 +40,8 @@ class PiPage(SkillLists, ttk.Frame):
         self.saved = []           # what the offline folder has
         self.in_pi = {}           # model name -> entry in models.json
         self.reads = {}           # model name -> tokens Ollama lets it read
+        self.used = {}            # model name -> settings every program gets from it
+        self.used_known = False   # was Ollama asked for them?
         self.reads_id = 0
         self.short = {}           # model name -> tokens Pi may send, where Ollama reads less
         self.servers = {}         # name -> entry in models.json
@@ -57,11 +59,19 @@ class PiPage(SkillLists, ttk.Frame):
         row.pack(fill="x")
         self.about = ttk.Label(row, text="Looking for Pi…", style="Card.TLabel")
         self.about.pack(side="left")
-        self.more_btn = ttk.Button(row, text="More  ▾", command=self.open_menu)
-        self.more_btn.pack(side="right")
-        self.menu = ui.menu(self, (
-            ("Check for updates", self.check_updates), ("Open settings folder", self.open_folder),
-            ("Change Pi's folders…", self.change_folders), ("Pi's website", lambda: webbrowser.open(pi.WEBSITE))))
+        ttk.Button(row, text="Pi's website", style="Link.TButton",
+                   command=lambda: webbrowser.open(pi.WEBSITE)).pack(side="left", padx=px(8))
+        self.check_btn = ttk.Button(row, text="Check for updates", command=self.check_updates)
+        self.check_btn.pack(side="right")
+        place = ttk.Frame(top, style="Plain.TFrame")
+        place.pack(fill="x", pady=(px(4), 0))
+        self.place = ttk.Label(place, style="Muted.TLabel")
+        self.place.pack(side="left")
+        ttk.Button(place, text="Open settings folder", style="Link.TButton", command=self.open_folder).pack(
+            side="left", padx=(px(8), 0))
+        self.folders_btn = ttk.Button(place, text="Change Pi's folders…", style="Link.TButton",
+                                      command=self.change_folders)
+        self.folders_btn.pack(side="left")
         self.top_buttons = [
             ttk.Button(row, text="Install Pi", style="Accent.TButton", command=self.install_pi),
             ttk.Button(row, text="Download for later", command=self.save_pi),
@@ -194,12 +204,6 @@ class PiPage(SkillLists, ttk.Frame):
         self.tables[key].pack(fill="both", expand=True)
         self._draw_buttons()
 
-    def open_menu(self):
-        button = self.more_btn
-        self.menu.entryconfigure(0, state="normal" if self.version and not self.working else "disabled")
-        self.menu.entryconfigure(2, state="disabled" if self.working else "normal")
-        self.menu.tk_popup(button.winfo_rootx(), button.winfo_rooty() + button.winfo_height())
-
     def _say(self, text):
         """Show a line under Pi's version, or take it away."""
         self.info.configure(text=text)
@@ -294,18 +298,19 @@ class PiPage(SkillLists, ttk.Frame):
         ticket, host, names = self.reads_id, self.app.host, [m.name for m in self.app.models]
 
         def work():
-            reads = {}
+            reads, used = {}, {}
             for name in names:
                 if ticket != self.reads_id:
                     return
                 try:
-                    reads[name] = context_of(show_model(host, name))
-                except (OllamaError, ValueError, TypeError):
+                    used[name] = home.in_use(show_model(host, name))
+                    reads[name] = used[name].get("num_ctx")
+                except (OllamaError, ValueError, TypeError, AttributeError):
                     pass
 
             def show():
                 if ticket == self.reads_id:
-                    self.reads = reads
+                    self.reads, self.used, self.used_known = reads, used, True
                     self._draw()
             self.app.call(show)
         threading.Thread(target=work, daemon=True).start()
@@ -347,6 +352,7 @@ class PiPage(SkillLists, ttk.Frame):
             else "Pi is installed" if self.version == "?" else f"Pi {self.version}" + (
                 f"   ·   {newest} is available" if newer else "   ·   up to date" if newest else "") + (
                 f"   ·   starts with {self.default[1]}" if self.default[1] else ""))
+        self.place.configure(text=f"Folder: {pi.agent_dir()}")
         # Models: what Ollama has, then what only Pi still lists.
         installed = {m.name for m in app.models}
         given, self.short = self._server_context(), {}
@@ -419,6 +425,7 @@ class PiPage(SkillLists, ttk.Frame):
         self._draw_saved()
         self.caption.configure(text=self.captions[self.view])
         self._draw_buttons()
+        app.draw_home()
 
     def _draw_saved(self):
         self.saved = pi_offline.list_saved(self.folder)
@@ -504,6 +511,8 @@ class PiPage(SkillLists, ttk.Frame):
         offer(self.save_pi_now_btn, self.version == "", idle)
         offer(self.update_btn, pi.is_newer(self.latest.get(pi.PI_PACKAGE, ""), self.version or ""), idle)
         offer(self.stop_btn, self.working)
+        self.check_btn.configure(state="normal" if there and idle else "disabled")
+        self.folders_btn.configure(state="normal" if idle else "disabled")
         gap = self.app.px(5)
         ui.show_buttons(self.top_buttons, offered, side="right", padx=(0, gap))
         for buttons in self.offers.values():

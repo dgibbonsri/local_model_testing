@@ -38,7 +38,8 @@ class ModelsPage(ttk.Frame):
         self.installed = {}       # program -> programs.Installed
         self.releases = {}        # program -> newest version, once its maker was asked
         self.release_problems = {}
-        self.looking = False
+        self.looking = False      # for versions of programs
+        self.look_online = False  # once more when done, then also for the newest versions
         self.copies = {}          # (program, computer) -> copy in the folder
         px = app.px
 
@@ -425,15 +426,16 @@ class ModelsPage(ttk.Frame):
 
     # ---- programs: Ollama, Python, Node.js, Pi ----
 
-    def look_for_programs(self):
-        """Find out which versions are installed here and which are the newest."""
+    def look_for_programs(self, online=True):
+        """Find out which versions are installed here and, if `online`, which are the newest."""
         if self.looking:
+            self.look_online = self.look_online or online
             return
         self.looking, known = True, dict(self.releases)
 
         def look(program):
             release, problem = known.get(program), ""
-            if not release:
+            if not release and online:
                 try:
                     release = programs.latest(program)
                 except Exception as e:
@@ -455,6 +457,10 @@ class ModelsPage(ttk.Frame):
             if problem:
                 self.release_problems[program] = problem
         self._draw()
+        if self.look_online:
+            self.look_online = False
+            self.look_for_programs()
+        self.app.draw_home()
 
     def set_certificates(self):
         on = self.certificates_var.get()

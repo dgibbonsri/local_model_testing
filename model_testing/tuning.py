@@ -64,6 +64,9 @@ class Hardware:
     ram_bytes: int = 0
     fast_cores: int = 0
     threads: int = 0  # all the CPU can run, slow cores included
+    cpu_name: str = ""
+    cores: int = 0    # physical ones, slow cores included; 0 if not known
+    driver: str = ""  # version of the NVIDIA driver
 
     def describe(self) -> str:
         gpu = (f"{self.gpu_name} ({self.vram_bytes / 2**30:.0f} GB)" if self.vram_bytes
@@ -72,8 +75,26 @@ class Hardware:
         return f"GPU: {gpu}   |   RAM: {ram}   |   Main CPU cores: {self.fast_cores or 'unknown'}"
 
 
-def _fast_cores() -> int:
-    """Physical cores, leaving out low-power cores under 60% of the top clock."""
+def _cpu_name() -> str:
+    try:
+        if sys.platform.startswith("win"):
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                                r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as key:
+                name = str(winreg.QueryValueEx(key, "ProcessorNameString")[0])
+        elif sys.platform == "darwin":
+            name = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True,
+                                  timeout=5).stdout
+        else:
+            with open("/proc/cpuinfo", encoding="utf-8", errors="replace") as f:
+                name = next((line.split(":", 1)[1] for line in f if line.startswith("model name")), "")
+    except (OSError, IndexError, subprocess.SubprocessError):
+        return ""
+    return " ".join(name.replace("(R)", "").replace("(TM)", "").split())
+
+
+def _cores() -> tuple[int, int]:
+    """Physical cores: (without low-power ones under 60% of the top clock, all or 0 if not known)."""
     cores: dict[tuple[str, str], int] = {}
     for cpu in glob.glob("/sys/devices/system/cpu/cpu[0-9]*"):
         try:
@@ -87,19 +108,20 @@ def _fast_cores() -> int:
             continue
     if cores:
         top = max(cores.values())
-        return sum(1 for freq in cores.values() if freq >= 0.6 * top)
-    return max(1, (os.cpu_count() or 2) // 2)
+        return sum(1 for freq in cores.values() if freq >= 0.6 * top), len(cores)
+    return max(1, (os.cpu_count() or 2) // 2), 0
 
 
 def detect_hardware() -> Hardware:
-    hw = Hardware(fast_cores=_fast_cores(), threads=os.cpu_count() or 0)
+    fast, cores = _cores()
+    hw = Hardware(fast_cores=fast, threads=os.cpu_count() or 0, cpu_name=_cpu_name(), cores=cores)
     try:
         out = subprocess.run(
-            ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
+            ["nvidia-smi", "--query-gpu=name,memory.total,driver_version", "--format=csv,noheader,nounits"],
             capture_output=True, text=True, timeout=10, check=True,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
-        name, mib = out.strip().splitlines()[0].rsplit(",", 1)
-        hw.gpu_name, hw.vram_bytes = name.strip(), int(mib) * 2**20
+        name, mib, driver = out.strip().splitlines()[0].rsplit(",", 2)
+        hw.gpu_name, hw.vram_bytes, hw.driver = name.strip(), int(mib) * 2**20, driver.strip()
     except (OSError, ValueError, IndexError, subprocess.SubprocessError):
         pass
     hw.ram_bytes = _ram_bytes()
