@@ -77,6 +77,8 @@ python -m model_testing [--host URL] [--runs N] [--timeout SEC]
   GitHub, copies to and from the offline folder.
 - `model_testing/applied.py` — stores settings in models and gives Pi the same context, remembers what was there, and
   undoes it. Ollama is the only place where settings are kept. `apply_dialog.py` asks first where needed.
+- `model_testing/why.py` — the reason for each recommended setting and what it is based on: measured, estimated or from
+  the model. Compares only tests that differ in one setting. `why_dialog.py` shows all of it for one model.
 - `model_testing/home.py` — what the Home page says: the settings each model really has in Ollama against what auto-tune
   measured, the state of the needed programs, and the most useful thing to do next. `home_page.py` shows it.
 - `launcher.py`, `ui.py`, `models_page.py`, `pi_page.py`, `pi_dialogs.py`, `skills_page.py`, `autotune_dialog.py`, `autotune_many.py`, `autotune_plan.py`, `full_context_dialog.py`, `max_context_dialog.py` — desktop app.

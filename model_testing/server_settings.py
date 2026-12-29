@@ -7,27 +7,43 @@ import shlex
 import subprocess
 import sys
 
+# name, what it does, the suggested value, why (from Ollama's documentation), a value to start with
 SETTINGS = [
     ("OLLAMA_FLASH_ATTENTION",
-     "Enable flash attention for faster attention computation.",
+     "Uses less memory as the context grows.",
+     "1",
+     "The smaller KV cache needs it, and 1 makes sure it is on. By default Ollama turns it on by itself where it works.",
      "1"),
     ("OLLAMA_KV_CACHE_TYPE",
-     "Key/value cache quantization (e.g. q8_0, f16). q8_0 is a common speed/memory win.",
+     "How precisely the context is kept in memory.",
+     "q8_0",
+     "q8_0 takes about half the memory of the default, f16, and usually has no noticeable effect on answers. q4_0 takes "
+     "a quarter, but answers can suffer, most of all with a large context.",
      "q8_0"),
     ("OLLAMA_CONTEXT_LENGTH",
-     "Default context window size in tokens applied when a model does not specify one.",
+     "Context for models that have none of their own.",
+     "any",
+     "Matters little once each model has its own context, which Apply on “Per model” stores.",
      "8192"),
     ("OLLAMA_NUM_PARALLEL",
-     "Maximum number of parallel requests served by the server. Higher can speed up multi-user workloads but increases memory pressure.",
+     "Requests each model answers at the same time.",
+     "1",
+     "1 suits one person. Each extra request takes a whole extra context of memory.",
      "1"),
     ("OLLAMA_MAX_LOADED_MODELS",
-     "Maximum number of models kept resident in memory at once.",
-     "2"),
+     "Models kept in memory at the same time.",
+     "default",
+     "Default is fine: Ollama keeps several only if they fit in memory. 1 always leaves the most room for the model you use.",
+     "1"),
     ("OLLAMA_KEEP_ALIVE",
-     "Duration a loaded model stays in memory after a request (e.g. 5m, or -1 to keep it forever).",
+     "How long a model stays in memory after its last answer.",
+     "default",
+     "The default is 5m. Longer saves the wait for loading it again, but holds on to the memory; -1 keeps it forever.",
      "5m"),
     ("OLLAMA_HOST",
-     "Address of the Ollama server. Set via Ollama config or the server environment.",
+     "The address where Ollama listens.",
+     "default",
+     "Default is fine, unless other computers should use this Ollama.",
      None),
 ]
 
@@ -65,7 +81,7 @@ def _ollama_environment(system: str) -> dict[str, str]:
 
     This app's environment is only a fallback: it misses changes made since it started.
     """
-    names = [name for name, _, _ in SETTINGS]
+    names = [name for name, *_ in SETTINGS]
     env = {name: os.environ[name] for name in names if os.environ.get(name)}
     if system in SERVICES:
         return _service_environment(SERVICES[system]) or {}
@@ -139,6 +155,6 @@ def collect_ollama_settings() -> list[dict]:
     """Ollama's performance-related server settings on this computer; no example means set it elsewhere."""
     system = this_system()
     env = _ollama_environment(system)
-    return [{"name": name, "value": env.get(name) or None, "effect": effect, "example": example,
+    return [{"name": name, "value": env.get(name) or None, "effect": effect, "advised": advised, "advice": advice, "example": example,
              "system": system}
-            for name, effect, example in SETTINGS]
+            for name, effect, advised, advice, example in SETTINGS]

@@ -17,7 +17,7 @@ from tkinter import messagebox, simpledialog, ttk
 ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
 
-from model_testing import applied, catalog, full_context, programs, tuning, ui
+from model_testing import applied, catalog, full_context, programs, tuning, ui, why
 from model_testing.apply_dialog import ApplyDialog
 from model_testing.autotune_dialog import AutoTuneDialog
 from model_testing.autotune_many import AutoTuneManyDialog
@@ -35,6 +35,7 @@ from model_testing.report import (
     benchmark_time, delete_report, list_reports, load_report, save_note, write_reports)
 from model_testing.runner import count_steps, run_model
 from model_testing.server_settings import collect_ollama_settings, command_note, setting_commands
+from model_testing.why_dialog import WhyDialog
 
 DEFAULT_HOST = "http://localhost:11434"
 TEST_PAGES = {"run": "Benchmarks", "results": "Results"}
@@ -893,6 +894,8 @@ class LauncherApp(tk.Tk):
         ui.wrap(self.edit_reason, edit)
         self.edit_reason.grid(row=1, column=0, columnspan=3, sticky="w", pady=(px(2), px(8)))
         self.tuning_vars, self.tuning_fields, self.tuning_hints, self.tuning_buttons = {}, {}, {}, []
+        self.tuning_whys, self.tuning_notes = {}, {}
+        edit.columnconfigure(2, weight=1)
         self.edited = None  # model whose settings the fields hold
         self.typed_from = {}  # what they held before anything was typed
         for row, (key, label, _lo, _hi, effect) in enumerate(tuning.OPTIONS, start=2):
@@ -904,15 +907,19 @@ class LauncherApp(tk.Tk):
             field.grid(row=row, column=1, padx=px(12), pady=px(4))
             field.bind("<Return>", lambda _e: self.apply_tuning())
             about = ttk.Frame(edit, style="Plain.TFrame")
-            about.grid(row=row, column=2, sticky="w")
-            ttk.Label(about, text=effect, style="Muted.TLabel", font=self.fonts["small"]).pack(anchor="w")
-            hint = self.tuning_hints[key] = ttk.Label(about, style="Card.TLabel", font=self.fonts["small"])
+            about.grid(row=row, column=2, sticky="ew", pady=px(2))
+            hint = self.tuning_hints[key] = ttk.Label(about, text=effect, style="Muted.TLabel", font=self.fonts["small"])
+            reason = self.tuning_whys[key] = ttk.Label(about, style="Card.TLabel", font=self.fonts["small"], justify="left")
+            note = self.tuning_notes[key] = ttk.Label(about, style="Card.TLabel", font=self.fonts["small"],
+                                                      foreground=ui.WARN, justify="left")
+            for label in (hint, reason, note):
+                ui.wrap(label, about)
             hint.pack(anchor="w")
         row = ttk.Frame(edit, style="Plain.TFrame")
         row.grid(row=9, column=0, columnspan=3, sticky="w", pady=(px(10), 0))
         self.tuning_buttons = [ttk.Button(row, text=text, command=command, style=style) for text, command, style in (
             ("Apply", self.apply_tuning, "Accent.TButton"), ("Undo", self.undo_tuning, "TButton"), ("Auto-tune…", self.open_autotune, "TButton"),
-            ("Apply recommended", self.use_recommended, "TButton"), ("Let Ollama decide", self.reset_tuning, "TButton"),
+            ("Apply recommended", self.use_recommended, "TButton"), ("Why these settings?", self.explain_settings, "TButton"), ("Let Ollama decide", self.reset_tuning, "TButton"),
             ("Save as Ollama model…", self.save_tuned_model, "TButton"))]
 
         table = ui.card(view, px=px)
@@ -962,8 +969,8 @@ class LauncherApp(tk.Tk):
         table = ui.card(view, "Ollama server settings (apply to every model)", px)
         table.outer.pack(fill="both", expand=True)
         self.server_table = ui.Table(table, [
-            ("name", "Setting", 270, "w", False), ("value", "Current value", 170, "w", False),
-            ("effect", "What it does", 480, "w", True)], px, height=5,
+            ("name", "Setting", 235, "w", False), ("value", "Current value", 110, "w", False),
+            ("advised", "Suggested", 110, "w", False), ("effect", "What it does", 400, "w", True)], px, height=5,
             on_select=self._show_setting)
         self.server_table.pack(fill="both", expand=True)
 
@@ -980,7 +987,7 @@ class LauncherApp(tk.Tk):
         self.server_note.configure(text=f"Paste the command into a terminal. {command_note()}")
         self.server_table.set_rows(
             {"id": name, "sort": {}, "tags": () if i["value"] else ("muted",),
-             "cells": {"name": name, "value": i["value"] or "default", "effect": i["effect"]}}
+             "cells": {"name": name, "value": i["value"] or "default", "effect": i["effect"], "advised": i["advised"]}}
             for name, i in self.settings_items.items())
 
     def _show_setting(self):
@@ -988,7 +995,8 @@ class LauncherApp(tk.Tk):
         if not item:
             return
         self.server_title.configure(text=item["name"])
-        self.server_effect.configure(text=item["effect"])
+        self.server_effect.configure(text=f"{item['effect']} {item['advice']} (Advice from Ollama's documentation, "
+                                          "not measured here.)")
         self.server_entry.configure(state="normal" if item["example"] else "disabled")
         self.server_value.set(item["value"] or item["example"] or "")
         self._draw_commands()
@@ -1089,36 +1097,57 @@ class LauncherApp(tk.Tk):
             return
         name = self.edited
         mine, rec = self.tuning.get(name) or {}, self.recommended.get(name, NO_RECOMMENDATION).options
-        useful = (self._unsaved(), self.undoable(name), tuning.is_local(self.host), rec and (rec != mine or self._unsaved()),
+        useful = (self._unsaved(), self.undoable(name), tuning.is_local(self.host), rec and (rec != mine or self._unsaved()), True,
                   "num_thread" in mine or "num_gpu" in mine, any(self._typed().values()))
         ui.show_buttons(self.tuning_buttons, {b for b, on in zip(self.tuning_buttons, useful) if on and name},
                         side="left", padx=(0, self.px(6)))
 
     def _show_hints(self):
-        """Explain blank fields for the selected model; Ollama is asked once per model."""
+        """Say for each field what it does and why the recommended value is what it is."""
         model = next((m for m in self.models if m.name == self.tuning_table.selected()), None)
-        if not model:
-            for label in self.tuning_hints.values():
-                label.configure(text="")
-            return
-        host, key = self.host, (self.host, self.refresh_id, model.name)
-        texts = tuning.hints(self.shown.get(key), self.hardware if tuning.is_local(host) else None,
-                             model.size_bytes, model.context_length)
-        common = tuning.choices(self.hardware if tuning.is_local(host) else None, model.context_length)
-        for option, label in self.tuning_hints.items():
-            label.configure(text=texts[option])
+        local = tuning.is_local(self.host)
+        shown = self.description(model.name, self._show_hints) if model else None
+        texts = tuning.hints(shown, self.hardware if local else None, model.context_length) if model else {}
+        common = tuning.choices(self.hardware if local else None, model and model.context_length)
+        found = {r.key: r for r in self.reasons(model)} if model else {}
+        for option, _label, _lo, _hi, effect in tuning.OPTIONS:
+            self.tuning_hints[option].configure(text=f"{effect} {texts.get(option, '')}")
             self.tuning_fields[option].configure(values=["", *common[option]])
+            reason, why_label, note = found.get(option), self.tuning_whys[option], self.tuning_notes[option]
+            why_label.configure(text=(
+                f"{reason.basis}. {reason.why}" if reason.basis == why.MEASURED else
+                f"{reason.basis}: {reason.best}. {reason.why}") if reason and reason.why else "")
+            note.configure(text=f"⚠ {reason.note}" if reason and reason.note else "")
+            ui.show_buttons([why_label, note], {label for label in (why_label, note) if label.cget("text")}, anchor="w")
+
+    def reasons(self, model) -> list:
+        """Why the recommended settings of a model are what they are: a why.Reason for each."""
+        page = self.pi_page
+        return why.reasons(self.tuning.get(model.name), self.recommended.get(model.name, NO_RECOMMENDATION),
+                           self.measured.get(model.name), self.hardware, model.size_bytes, model.context_length,
+                           page.usage, model.name in page.in_pi)
+
+    def description(self, name, then) -> dict | None:
+        """What Ollama says about a model. If that is not known yet, None, and then() follows once it is."""
+        host, key = self.host, (self.host, self.refresh_id, name)
         if key in self.shown:
-            return
+            return self.shown[key]
         self.shown[key] = None  # being asked
 
         def work():
             try:
-                shown = show_model(host, model.name)
+                shown = show_model(host, name)
             except (OllamaError, ValueError):
-                return  # the hints just say less
-            self.call(lambda: (self.shown.update({key: shown}), self._show_hints()))
+                return  # the texts just say less
+            self.call(lambda: (self.shown.update({key: shown}), then()))
         threading.Thread(target=work, daemon=True).start()
+        return None
+
+    def explain_settings(self, name=None):
+        """Show why a model's settings are what they are, by default for the one selected on the Tuning page."""
+        model = next((m for m in self.models if m.name == (name or self.tuning_table.selected())), None)
+        if model:
+            WhyDialog(self, model)
 
     def set_in_use(self, used: dict):
         """Ollama told which settings its models have."""

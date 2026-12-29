@@ -102,7 +102,8 @@ class HomePage(ttk.Frame):
         self.tuning_btn = ttk.Button(row, text="Tuning settings", command=self.go_tuning)
         self.apply_btn = ttk.Button(row, text="Apply fastest", style="Accent.TButton", command=self.apply)
         self.undo_btn = ttk.Button(row, text="Undo", command=lambda: app.undo_settings([self.table.selected()]))
-        self.model_buttons = [self.apply_btn, self.undo_btn, self.tune_btn, self.context_btn, self.tuning_btn]
+        self.why_btn = ttk.Button(row, text="Why?", command=lambda: app.explain_settings(self.table.selected()))
+        self.model_buttons = [self.apply_btn, self.undo_btn, self.why_btn, self.tune_btn, self.context_btn, self.tuning_btn]
         for button in self.model_buttons:
             button.pack(side="left", padx=(0, px(6)))
         ttk.Button(row, text="Add a model", command=lambda: self.go_models("recommended")).pack(side="right")
@@ -272,6 +273,7 @@ class HomePage(ttk.Frame):
         ready = "normal" if name and not app.running and not app.pi_page.working else "disabled"
         self.apply_btn.configure(state=ready if self._fastest(name) else "disabled")
         self.undo_btn.configure(state=ready if back else "disabled")
+        self.why_btn.configure(state="normal" if name else "disabled")
         self.tune_btn.configure(state=ready if tuning.is_local(app.host) else "disabled")
         self.context_btn.configure(state=ready if app.pi_page.version else "disabled")
         self.tuning_btn.configure(state=ready)

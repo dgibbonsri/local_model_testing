@@ -85,8 +85,15 @@ offered once something else has changed the model, or it was installed again. Ch
 committed). Ollama can't forget a stored context, so a model that had none keeps the size it got from Ollama's default.
 Earlier versions kept settings for benchmarks only in `tuning.json`; that file is no longer used.
 
-Under each field the app says what leaving it blank means (Ollama decides, which is not 0) and
-which values make sense for that model and computer.
+Next to each field the app says what it does, what leaving it blank means (Ollama decides, which is not 0), and why the
+recommended value is what it is. Every reason says how sure it is:
+- **Measured**: timed on this computer by auto-tune. Only tests that differ in that one setting are compared.
+- **Estimate**: a rule of thumb for this hardware, not timed yet.
+- **From the model**: came with the model, such as temperature. The app explains these but doesn't change them.
+
+A warning appears if the context in use was never timed, because a smaller recommended context is then no advice to
+change it, or if your Pi needs more. **Why these settings?** (**Why?** on Home) shows all of it for one model, with every test
+auto-tune did and whether the model passed with a full context. The reasons on "Server settings" are advice from Ollama's documentation.
 
 Recommendations start as estimates from model size, GPU memory, RAM, CPU cores and
 earlier out-of-memory errors. After an auto-tune, its best result becomes the

@@ -19,11 +19,11 @@ from .runner import run_model
 # key, label, minimum, maximum, explanation
 OPTIONS = [
     ("num_ctx", "Context (tokens)", 512, 1048576,
-     "Text the model can keep in view. Less leaves more room on the GPU, but cuts off long chats."),
+     "How much text the model keeps in view."),
     ("num_gpu", "GPU layers", 0, 999,
-     "Layers of the model on the GPU. 99 = all (fastest, but fails if they don't fit), 0 = CPU only."),
+     "Part of the model on the GPU: 99 = all of it, 0 = none."),
     ("num_thread", "CPU threads", 1, 512,
-     "For the part of the model not on the GPU. More is not always faster: slow cores hold others back."),
+     "For the part that is not on the GPU."),
 ]
 # Common context sizes, for lists to choose from.
 CONTEXTS = (4096, 8192, 12288, 16384, 24576, 32768, 49152, 65536, 98304, 131072, 262144)
@@ -34,6 +34,7 @@ IN THIS APP
 On "Per model", pick a model, type values (blank = Ollama decides, not 0) and click Apply, or click
 "Apply recommended". The settings are stored in the model itself, so every program uses them. If Pi
 has the model, Pi gets the same context. "Undo" puts back what was there before.
+The reason for each value is next to its field; "Why these settings?" also shows the tests behind it.
 Recommendations start as estimates from your hardware. "Auto-tune" finds the fastest
 settings by trying them, and its result then becomes the recommendation.
 To check they really help: run a benchmark with "With the settings in use" ticked, then without it,
@@ -311,8 +312,7 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")  # like benchmark folders
 
 
-def hints(shown: dict | None, hw: Hardware | None, size_bytes: int = 0,
-          context_length: int | None = None) -> dict[str, str]:
+def hints(shown: dict | None, hw: Hardware | None, context_length: int | None = None) -> dict[str, str]:
     """What a blank field means and which values make sense, per option.
 
     `shown` is Ollama's description of the model, None if not known (yet). `hw` is None if
@@ -323,25 +323,19 @@ def hints(shown: dict | None, hw: Hardware | None, size_bytes: int = 0,
     serving = context_of(shown)
     context = f"Blank = stays {serving:,}." if serving else "Blank = stays as it is."
     if context_length:
-        context += f" This model allows up to {context_length:,}."
+        context += f" Up to {context_length:,}."
 
     gpu = "Blank = Ollama puts on what fits."
     layers = layers_of(shown)
     if layers:
         gpu += f" This model has {layers} layers."
-    if hw and not hw.vram_bytes:
-        gpu += " No NVIDIA GPU was found."
-    elif hw and size_bytes:
-        sizes = f"{size_bytes / 1e9:.1f} GB model, {hw.vram_bytes / 2**30:.0f} GB GPU"
-        gpu += (f" Too big to fit whole ({sizes})." if size_bytes >= hw.vram_bytes
-                else f" It may fit whole ({sizes}).")
 
-    threads = "Blank = Ollama decides, sometimes far too few."
+    threads = "Blank = Ollama decides."
     if hw and hw.fast_cores:
         low = max(1, hw.fast_cores - 4)
         span = f"{low} to {hw.fast_cores}" if low < hw.fast_cores else f"{low}"
         total = f", {hw.threads} threads in all" if hw.threads else ""
-        threads += f" This computer has {hw.fast_cores} main cores{total}; try {span}."
+        threads += f" {hw.fast_cores} main cores{total}; try {span}."
     return {"num_ctx": context, "num_gpu": gpu, "num_thread": threads}
 
 

@@ -83,14 +83,14 @@ class Recommend(unittest.TestCase):
     def test_hints(self):
         shown = {"model_info": {"x.block_count": 30}, "serving_context_length": 8192}
         hw = Hardware("GPU", 4 * 2**30, 32 * 2**30, 10, 14)
-        found = hints(shown, hw, 18 * 10**9, 262144)
+        found = hints(shown, hw, 262144)
         self.assertIn("Blank = stays 8,192", found["num_ctx"])
-        self.assertIn("up to 262,144", found["num_ctx"])
-        self.assertIn("30 layers. Too big", found["num_gpu"])
+        self.assertIn("Up to 262,144", found["num_ctx"])
+        self.assertIn("30 layers.", found["num_gpu"])
         self.assertIn("10 main cores, 14 threads in all; try 6 to 10", found["num_thread"])
-        remote = hints(None, None, 10**9)
-        self.assertNotIn("GPU", remote["num_gpu"])
-        self.assertNotIn("computer", remote["num_thread"])
+        remote = hints(None, None)
+        self.assertNotIn("layers", remote["num_gpu"])
+        self.assertNotIn("cores", remote["num_thread"])
 
     def test_clean(self):
         self.assertEqual(clean({"num_ctx": " 4096 ", "num_gpu": "", "junk": 1}), {"num_ctx": 4096})
