@@ -37,7 +37,7 @@ class Dialog(tk.Toplevel):
         self.close_btn = ttk.Button(bottom, text="Cancel", command=self.destroy)
         self.close_btn.pack(side="left", padx=px(8))
         if large:
-            ui.full_screen(self, bottom).pack(side="right")
+            ui.full_screen_key(self)
         self.message = ttk.Label(self.box, style="Muted.TLabel", wraplength=px(size[0] - 60), justify="left")
         self.message.pack(side="bottom", anchor="w", pady=(px(8), 0))
         self.bind("<Escape>", lambda _e: self.destroy())

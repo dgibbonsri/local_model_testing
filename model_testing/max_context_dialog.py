@@ -26,6 +26,7 @@ class MaxContextDialog(tk.Toplevel):
         self.configure(background=ui.BG)
         ui.size_window(self, px, 940, 660, (840, 560))
         self.protocol("WM_DELETE_WINDOW", self.close)
+        ui.full_screen_key(self)
         box = ui.card(self, "How much context can this model handle?", px)
         box.outer.pack(fill="both", expand=True, padx=px(12), pady=px(12))
         about = ttk.Label(box, style="Muted.TLabel", justify="left", text=(
@@ -57,15 +58,12 @@ class MaxContextDialog(tk.Toplevel):
         self.skip = tk.BooleanVar(value=True)
         self.skip_box = ttk.Checkbutton(row, text="Skip larger sizes after one fails", variable=self.skip)
         self.skip_box.pack(side="left")
-        self.pick_buttons = [ttk.Button(row, text=text, command=lambda p=pick: self.pick(p())) for text, pick in (
-            ("None", set), ("All", lambda: set(self.sizes)), ("Only untested", self._untested))]
-        for button in reversed(self.pick_buttons):
-            button.pack(side="right", padx=(px(6), 0))
+        self.untested_btn = ttk.Button(row, text="Only untested", command=lambda: self.pick(self._untested()))
+        self.untested_btn.pack(side="right")
 
         bottom = ttk.Frame(box, style="Plain.TFrame")
         bottom.pack(side="bottom", fill="x", pady=(px(8), 0))
         ttk.Button(bottom, text="Close", command=self.close).pack(side="right")
-        ui.full_screen(self, bottom).pack(side="right", padx=px(6))
         self.start_btn = ttk.Button(bottom, style="Accent.TButton", command=self.start)
         self.stop_btn = ttk.Button(bottom, text="Stop", style="Danger.TButton", command=self.stop)
         self.save_btn = ttk.Button(bottom, command=self.save)
@@ -82,7 +80,8 @@ class MaxContextDialog(tk.Toplevel):
             ("size", "Context", 85, "e", False), ("settings", "Settings", 180, "w", True),
             ("result", "Result", 260, "w", True), ("read", "Reading", 75, "e", False),
             ("speed", "Tok/s when full", 120, "e", False), ("when", "Tested", 100, "w", False)],
-            px, height=6, on_tick=self.toggle, on_select=self._selected, tick_box_only=True)
+            px, height=6, on_tick=self.toggle, on_select=self._selected, tick_box_only=True,
+            on_tick_all=lambda on: self.pick(self.sizes if on else ()))
         self.table.pack(fill="both", expand=True)
         self._pick_model()
 
@@ -158,7 +157,7 @@ class MaxContextDialog(tk.Toplevel):
             text, tag = self.status.get(size, (text, tag))
             read, speed = (result["read_seconds"], result["reply_speed"]) if result else (None, None)
             rows.append({
-                "id": str(size), "on": size in self.chosen, "tags": (tag,) if tag else (),
+                "id": str(size), "on": size in self.chosen if size in self.sizes else None, "tags": (tag,) if tag else (),
                 "sort": {"size": size, "read": read, "speed": speed, "when": result["when"] if result else None},
                 "cells": {"size": f"{size:,}", "result": text,
                           "settings": tuning.describe(result["options"] if result else self._settings_at(size)),
@@ -191,7 +190,7 @@ class MaxContextDialog(tk.Toplevel):
 
     def _enable(self, on: bool):
         self.model_box.configure(state="readonly" if on else "disabled")
-        for widget in (*self.range_boxes, self.skip_box, *self.pick_buttons):
+        for widget in (*self.range_boxes, self.skip_box, self.untested_btn):
             widget.configure(state="normal" if on else "disabled")
 
     # ---- testing ----

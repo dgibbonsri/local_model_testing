@@ -33,6 +33,7 @@ class AutoTuneManyDialog(tk.Toplevel):
         self.configure(background=ui.BG)
         ui.size_window(self, px, 980, 800, (880, 670))
         self.protocol("WM_DELETE_WINDOW", self.close)
+        ui.full_screen_key(self)
 
         box = ui.card(self, "Find the best settings for several models", px)
         box.outer.pack(fill="both", expand=True, padx=px(12), pady=px(12))
@@ -49,13 +50,11 @@ class AutoTuneManyDialog(tk.Toplevel):
         row = ttk.Frame(box, style="Plain.TFrame")
         row.pack(fill="x", pady=(0, px(6)))
         ttk.Label(row, text="Models to tune", style="Head.TLabel").pack(side="left")
-        self.pick_buttons = [ttk.Button(row, text=text, command=lambda p=pick: self.pick(p())) for text, pick in (
-            ("None", set), ("All", lambda: {m.name for m in self.models}), ("Not tuned yet", self._untuned))]
+        self.untuned_btn = ttk.Button(row, text="Not tuned yet", command=lambda: self.pick(self._untuned()))
 
         bottom = ttk.Frame(box, style="Plain.TFrame")
         bottom.pack(side="bottom", fill="x", pady=(px(8), 0))
         ttk.Button(bottom, text="Close", command=self.close).pack(side="right")
-        ui.full_screen(self, bottom).pack(side="right", padx=px(6))
         self.start_btn = ttk.Button(bottom, style="Accent.TButton", command=self.start)
         self.stop_btn = ttk.Button(bottom, text="Stop", style="Danger.TButton", command=self.stop)
         self.skip_btn = ttk.Button(bottom, text="Skip this model", command=self.skip)
@@ -73,7 +72,8 @@ class AutoTuneManyDialog(tk.Toplevel):
             ("size", "Size (GB)", 75, "e", False), ("use", "Used for", 115, "w", False),
             ("context", "Context", 70, "e", False), ("best", "Best settings", 195, "w", True), ("speed", "Tok/s", 70, "e", False),
             ("status", "Status", 175, "w", True)], px, height=5, on_tick=self.toggle,
-            on_select=self._selected, tick_box_only=True)
+            on_select=self._selected, tick_box_only=True,
+            on_tick_all=lambda on: self.pick(m.name for m in self.models if on))
         self.table.grid(row=0, column=0, sticky="nsew")
         row = ttk.Frame(tables, style="Plain.TFrame")
         row.grid(row=1, column=0, sticky="ew", pady=(px(8), px(4)))
@@ -232,9 +232,8 @@ class AutoTuneManyDialog(tk.Toplevel):
         count, untuned = len(self.chosen), self._untuned()
         self.start_btn.configure(text=f"Auto-tune {count} model{'' if count == 1 else 's'}" if count
                                  else "Tick a model to start", state="normal" if count else "disabled")
-        ui.show_buttons(self.pick_buttons, {b for b, useful in zip(self.pick_buttons, (
-            count, count < len(self.models), untuned and untuned != self.chosen)) if useful and not self.busy},
-            side="right", padx=(self.app.px(6), 0))
+        ui.show_buttons([self.untuned_btn], {self.untuned_btn} if untuned and untuned != self.chosen and not self.busy
+                        else set(), side="right", padx=(self.app.px(6), 0))
         better = self._better()
         self.use_btn.configure(text=f"Apply best settings to {len(better)} model{'' if len(better) == 1 else 's'}")
         ui.show_buttons([self.start_btn, self.stop_btn, self.skip_btn, self.use_btn],

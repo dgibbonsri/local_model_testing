@@ -21,6 +21,7 @@ class ThinkingDialog(tk.Toplevel):
         self.configure(background=ui.BG)
         ui.size_window(self, px, 860, 560, (720, 460))
         self.protocol("WM_DELETE_WINDOW", self.close)
+        ui.full_screen_key(self)
         box = ui.card(self, f"Does thinking pay off with {model.name}?", px)
         box.outer.pack(fill="both", expand=True, padx=px(12), pady=px(12))
         about = ttk.Label(box, style="Muted.TLabel", justify="left", text=(
@@ -31,7 +32,6 @@ class ThinkingDialog(tk.Toplevel):
         bottom = ttk.Frame(box, style="Plain.TFrame")
         bottom.pack(side="bottom", fill="x", pady=(px(8), 0))
         ttk.Button(bottom, text="Close", command=self.close).pack(side="right")
-        ui.full_screen(self, bottom).pack(side="right", padx=px(6))
         self.start_btn = ttk.Button(bottom, text="Start", style="Accent.TButton", command=self.start)
         self.stop_btn = ttk.Button(bottom, text="Stop", style="Danger.TButton", command=self.stop)
         self.use_btn = ttk.Button(bottom, text="Use this level in Pi", command=self.use)

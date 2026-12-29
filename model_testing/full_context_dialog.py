@@ -27,6 +27,7 @@ class FullContextDialog(tk.Toplevel):
         self.configure(background=ui.BG)
         ui.size_window(self, px, 940, 640, (840, 540))
         self.protocol("WM_DELETE_WINDOW", self.close)
+        ui.full_screen_key(self)
         box = ui.card(self, "Does it still work when the context is full?", px)
         box.outer.pack(fill="both", expand=True, padx=px(12), pady=px(12))
         about = ttk.Label(box, style="Muted.TLabel", justify="left", text=(
@@ -45,13 +46,10 @@ class FullContextDialog(tk.Toplevel):
         self.which_box.bind("<<ComboboxSelected>>", lambda _e: self.which_box.selection_clear())
         ttk.Label(row, text="or choose or type a context size", style="Muted.TLabel",
                   font=app.fonts["small"]).pack(side="left")
-        self.pick_buttons = [ttk.Button(row, text=text, command=lambda p=pick: self.pick(p())) for text, pick in (
-            ("None", set), ("All", lambda: {m.name for m in self.models}))]
 
         bottom = ttk.Frame(box, style="Plain.TFrame")
         bottom.pack(side="bottom", fill="x", pady=(px(8), 0))
         ttk.Button(bottom, text="Close", command=self.close).pack(side="right")
-        ui.full_screen(self, bottom).pack(side="right", padx=px(6))
         self.start_btn = ttk.Button(bottom, style="Accent.TButton", command=self.start)
         self.stop_btn = ttk.Button(bottom, text="Stop", style="Danger.TButton", command=self.stop)
         self.save_btn = ttk.Button(bottom, text="Apply these settings", command=self.save)
@@ -65,7 +63,8 @@ class FullContextDialog(tk.Toplevel):
             ("name", "Model", 165, "w", True), ("settings", "Settings", 200, "w", True),
             ("result", "Result", 270, "w", True), ("read", "Reading", 75, "e", False),
             ("speed", "Tok/s when full", 120, "e", False)], px, height=6, on_tick=self.toggle,
-            on_select=self._selected, tick_box_only=True)
+            on_select=self._selected, tick_box_only=True,
+            on_tick_all=lambda on: self.pick(m.name for m in self.models if on))
         self.table.pack(fill="both", expand=True)
         self.which.trace_add("write", lambda *_: self._draw())
         self._draw()
@@ -131,8 +130,6 @@ class FullContextDialog(tk.Toplevel):
         count = len(self.chosen)
         self.start_btn.configure(text=f"Test {count} model{'' if count == 1 else 's'}" if count
                                  else "Tick a model to start", state="normal" if count else "disabled")
-        ui.show_buttons(self.pick_buttons, {b for b, useful in zip(self.pick_buttons, (
-            count, count < len(self.models))) if useful and not self.busy}, side="right", padx=(self.app.px(6), 0))
         self._selected()
 
     def _selected(self):

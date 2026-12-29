@@ -49,7 +49,7 @@ To start the app, double-click `launch.bat` on Windows or run
   for others) and what it **Can do** besides text: tools, images, audio, thinking.
 - **Pi** - manage the [Pi coding agent](https://pi.dev) on this computer (see [Pi](#pi)).
 
-Shortcuts: F11 makes the window fill the screen, also for the big test windows, which have a button for it too. F5 refreshes the model list, Ctrl+Enter starts a benchmark, Space ticks a model.
+Shortcuts: F11 makes the window fill the screen, also for the big test windows. F5 refreshes the model list, Ctrl+Enter starts a benchmark, Space ticks a model. The checkbox in the heading of a list ticks or unticks all its rows.
 
 **CLI:**
 ```

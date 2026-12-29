@@ -11,11 +11,14 @@ BLUE, WARN, ERR, OK = "#6aa9ff", "#ffb454", "#ff7b7b", "#57d98a"
 SELECT = "#24443f"
 
 
-def _tick_image(root, size: int, fill: str, border: str, tick: str | None) -> tk.PhotoImage:
-    """A checkbox drawn pixel by pixel (the built-in one shows an X, which reads as 'off')."""
+def _tick_image(root, size: int, fill: str, border: str, tick: str | None, dash=False) -> tk.PhotoImage:
+    """A checkbox drawn pixel by pixel (the built-in one shows an X, which reads as 'off').
+
+    dash: a line instead of a tick, for "some are ticked".
+    """
     line = max(1, size // 10)
     # The tick is two strokes, given as fractions of the box.
-    strokes = [((0.24, 0.52), (0.43, 0.71)), ((0.43, 0.71), (0.78, 0.30))]
+    strokes = [((0.27, 0.5), (0.73, 0.5))] if dash else [((0.24, 0.52), (0.43, 0.71)), ((0.43, 0.71), (0.78, 0.30))]
     thick = size * 0.075
 
     def on_tick(x, y):
@@ -99,6 +102,7 @@ def apply_theme(root: tk.Tk, scale: float) -> None:
     box = px(20)
     root.tick_images = [_tick_image(root, box, CARD2, "#c3ccd7", None),  # kept so Tk can use them
                         _tick_image(root, box, ACCENT, ACCENT, ON_ACCENT)]
+    root.some_image = _tick_image(root, box, ACCENT, ACCENT, ON_ACCENT, dash=True)
     st.element_create("Tick.indicator", "image", root.tick_images[0],
                       ("selected", root.tick_images[1]), width=box + px(6), sticky="w")
     st.layout("TCheckbutton", [("Checkbutton.padding", {"sticky": "nswe", "children": [
@@ -127,6 +131,10 @@ def apply_theme(root: tk.Tk, scale: float) -> None:
         ("Treeitem.image", {"side": "left", "sticky": ""})]})])
     st.configure("Ticks.Treeview", indent=0, rowheight=base.metrics("linespace") + px(14))
     st.configure("Ticks.Treeview.Item", padding=(px(8), 0, 0, 0))
+    # The checkbox in the heading is on the left, right above those of the rows.
+    st.layout("Ticks.Treeview.Heading", [("Treeheading.cell", {"sticky": "nswe"}), (
+        "Treeheading.border", {"sticky": "nswe", "children": [("Treeheading.padding", {"sticky": "nswe", "children": [
+            ("Treeheading.image", {"side": "left", "sticky": ""}), ("Treeheading.text", {"sticky": "we"})]})]})])
     st.map("Treeview", background=[("selected", SELECT)], foreground=[("selected", TEXT)])
     st.configure("Treeview.Heading", background=CARD, foreground=MUTED, relief="flat",
                  font=root.fonts["small"], padding=(px(4), px(6)), bordercolor=CARD,
@@ -145,16 +153,9 @@ def size_window(window, px, width: int, height: int, least: tuple[int, int]) -> 
     window.minsize(px(least[0]), px(least[1]))
 
 
-def full_screen(window, parent) -> ttk.Button:
-    """A button, and the F11 key, that make a window fill the screen and small again."""
-    def switch(_event=None):
-        on = not window.attributes("-fullscreen")
-        window.attributes("-fullscreen", on)
-        button.configure(text="Leave full screen" if on else "Full screen")
-        return "break"
-    button = ttk.Button(parent, text="Full screen", command=switch)
-    window.bind("<F11>", switch)
-    return button
+def full_screen_key(window) -> None:
+    """F11 makes a window fill the screen, and small again."""
+    window.bind("<F11>", lambda _e: window.attributes("-fullscreen", not window.attributes("-fullscreen")))
 
 
 def button_width(root, label: str) -> int:
@@ -299,10 +300,12 @@ class Table(ttk.Frame):
     drop: columns to leave out, in this order, while the table is too narrow for all.
     on_tick: gives every row a checkbox showing row["on"], and is called with the id of a row
     when it is clicked, or chosen with Space. tick_box_only: only clicks on the checkbox itself count.
+    A row with "on" None has no checkbox.
+    on_tick_all: gives the heading a checkbox too, and is called with whether to tick all rows or none.
     """
 
     def __init__(self, parent, columns, px, height=6, on_select=None, drop=(), on_tick=None,
-                 tick_box_only=False):
+                 tick_box_only=False, on_tick_all=None):
         super().__init__(parent, style="Plain.TFrame")
         self.columns, self.rows, self.on_select = columns, [], on_select
         self.sort_key, self.sort_desc = None, False
@@ -318,6 +321,9 @@ class Table(ttk.Frame):
             self.tree.column("#0", width=self.tick_width, minwidth=self.tick_width, stretch=False)
             self.tree.bind("<ButtonRelease-1>", self._click)
             self.tree.bind("<space>", lambda _e: self.selected() and on_tick(self.selected()))
+        self.on_tick_all = on_tick_all
+        if on_tick_all:
+            self.tree.heading("#0", command=lambda: self.ticks() and on_tick_all(not all(self.ticks())))
         for key, heading, width, anchor, stretch in columns:
             self.tree.heading(key, text=self.indent.get(key, "") + heading, anchor=anchor,
                               command=lambda k=key: self.sort_by(k))
@@ -352,8 +358,11 @@ class Table(ttk.Frame):
     def _explain(self, event):
         text = ""
         if self.tree.identify_region(event.x, event.y) == "heading":
-            key = self.tree.column(self.tree.identify_column(event.x), "id")
+            column = self.tree.identify_column(event.x)
+            key = self.tree.column(column, "id")
             text = TIPS.get(next((c[1] for c in self.columns if c[0] == key), ""), "")
+            if column == "#0" and self.on_tick_all and self.ticks():
+                text = "Untick all" if all(self.ticks()) else "Tick all"
         self.tip.show(text)
 
     def _fit(self):
@@ -442,7 +451,11 @@ class Table(ttk.Frame):
         self._draw()
 
     def _tick(self, row):
-        return self.nametowidget(".").tick_images[bool(row["on"])] if self.on_tick else ""
+        return self.nametowidget(".").tick_images[bool(row["on"])] if self.on_tick and row["on"] is not None else ""
+
+    def ticks(self) -> list[bool]:
+        """Whether each row that has a checkbox is ticked."""
+        return [bool(row["on"]) for row in self.rows if row["on"] is not None]
 
     def _values(self, row):
         return [self.indent.get(c[0], "") + str(row["cells"].get(c[0], "")) for c in self.columns]
@@ -451,6 +464,10 @@ class Table(ttk.Frame):
         for col, heading, *_ in self.columns:
             arrow = ("  ▼" if self.sort_desc else "  ▲") if col == self.sort_key else ""
             self.tree.heading(col, text=self.indent.get(col, "") + heading + arrow)
+        if self.on_tick_all:
+            root, ticks = self.nametowidget("."), self.ticks()
+            self.tree.heading("#0", image="" if not ticks else root.some_image if any(ticks) and not all(ticks)
+                              else root.tick_images[ticks[0]])
 
     def _draw(self) -> None:
         keep, rows, key = self.selected(), self.rows, self.sort_key

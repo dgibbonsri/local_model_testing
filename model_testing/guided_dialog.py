@@ -28,6 +28,7 @@ class GuidedDialog(tk.Toplevel):
         self.configure(background=ui.BG)
         ui.size_window(self, px, 980, 780, (880, 640))
         self.protocol("WM_DELETE_WINDOW", self.close)
+        ui.full_screen_key(self)
         box = ui.card(self, "Set up a model, with the best settings for this computer", px)
         box.outer.pack(fill="both", expand=True, padx=px(12), pady=px(12))
 
@@ -45,7 +46,6 @@ class GuidedDialog(tk.Toplevel):
         bottom = ttk.Frame(box, style="Plain.TFrame")
         bottom.pack(side="bottom", fill="x", pady=(px(8), 0))
         ttk.Button(bottom, text="Close", command=self.close).pack(side="right")
-        ui.full_screen(self, bottom).pack(side="right", padx=px(6))
         self.start_btn = ttk.Button(bottom, text="Set up", style="Accent.TButton", command=self.start)
         self.stop_btn = ttk.Button(bottom, text="Stop", style="Danger.TButton", command=self.stop)
         self.message = ttk.Label(box, style="Card.TLabel", justify="left")

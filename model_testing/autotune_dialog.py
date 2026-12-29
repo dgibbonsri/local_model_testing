@@ -132,6 +132,7 @@ class AutoTuneDialog(tk.Toplevel):
         self.configure(background=ui.BG)
         ui.size_window(self, px, 980, 760, (860, 560))
         self.protocol("WM_DELETE_WINDOW", self.close)
+        ui.full_screen_key(self)
 
         box = ui.card(self, f"Find the best settings for {model.name}", px)
         box.outer.pack(fill="both", expand=True, padx=px(12), pady=px(12))
@@ -157,7 +158,6 @@ class AutoTuneDialog(tk.Toplevel):
         for btn in (self.start_btn, self.stop_btn, self.save_btn):
             btn.pack(side="left", padx=(0, px(6)))
         ttk.Button(bottom, text="Close", command=self.close).pack(side="right")
-        ui.full_screen(self, bottom).pack(side="right", padx=px(6))
         self.message = ttk.Label(box, style="Card.TLabel", justify="left")
         ui.wrap(self.message, box)
         self.message.pack(side="bottom", anchor="w", pady=(px(8), 0))

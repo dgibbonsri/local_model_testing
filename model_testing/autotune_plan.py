@@ -52,7 +52,7 @@ class PlanBox(ttk.Frame):
             ("speed", "Tok/s", 60, "e", False), ("read", "Reading", 65, "e", False),
             ("turn", "Turn (s)", 65, "e", False), ("gpu", "On GPU", 65, "e", False),
             ("status", "Status", 215, "w", True)], px, height=height, on_select=changed,
-            on_tick=self.toggle, tick_box_only=True)
+            on_tick=self.toggle, tick_box_only=True, on_tick_all=self.toggle_all)
         self.table.pack(fill="both", expand=True)
 
     def _kind_chosen(self, _event=None):
@@ -81,6 +81,15 @@ class PlanBox(ttk.Frame):
         for name in self.targets():
             ids = self.left_out.setdefault(name, set())
             (ids.add if out else ids.discard)(step_id)
+        self.draw()
+        self.say("", ui.MUTED)
+        self.changed()
+
+    def toggle_all(self, on: bool):
+        if self.busy or not self.name:
+            return
+        for name in self.targets():
+            self.left_out[name] = set() if on else {step.id for step in self.steps(name)}
         self.draw()
         self.say("", ui.MUTED)
         self.changed()

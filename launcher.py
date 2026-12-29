@@ -119,7 +119,7 @@ class LauncherApp(tk.Tk):
         self.refresh_models()
         self.models_page.look_for_programs(online=False)
         self.protocol("WM_DELETE_WINDOW", self.quit_app)
-        self.bind("<F11>", lambda _e: self.attributes("-fullscreen", not self.attributes("-fullscreen")))
+        ui.full_screen_key(self)
         self.bind("<F5>", lambda _e: self.refresh_models())
         self.bind("<Control-Return>", lambda _e: self.start_run())
         self._poll_events()
@@ -323,15 +323,14 @@ class LauncherApp(tk.Tk):
         ttk.Label(top, text="Models to test", style="Head.TLabel").pack(side="left")
         self.run_summary = ttk.Label(top, text="", style="Muted.TLabel")
         self.run_summary.pack(side="left", padx=px(12))
-        self.pick_buttons = [ttk.Button(top, text=text, command=lambda w=which: self.include(w))
-                             for text, which in (("None", "none"), ("All", "all"), ("Only untested", "untested"))]
+        self.untested_btn = ttk.Button(top, text="Only untested", command=self.include_untested)
         self.model_table = ui.Table(models, [
             ("name", "Model", 165, "w", True),
             ("good", "Good for", 115, "w", False), ("can", "Can do", 190, "w", False),
             ("fits", "Runs on", 85, "w", False), ("settings", "Settings", 150, "w", True),
             ("last", "Last tok/s", 75, "e", False), ("status", "Status", 150, "w", True),
             ("size", "Size (GB)", 75, "e", False), ("params", "Params", 65, "e", False)], px,
-            drop=("params", "size", "fits", "can"), on_tick=self.toggle_model)
+            drop=("params", "size", "fits", "can"), on_tick=self.toggle_model, on_tick_all=self.include_all)
         self.model_table.pack(fill="both", expand=True)
 
     def toggle_log(self):
@@ -380,10 +379,15 @@ class LauncherApp(tk.Tk):
             self.included[name] = not self.included.get(name, True)
             self._draw_models()
 
-    def include(self, which: str):
+    def include_all(self, on: bool):
         if not self.running:
-            tested = self._latest_speeds() if which == "untested" else {}
-            self.included = {m.name: which != "none" and m.name not in tested for m in self.models}
+            self.included = {m.name: on for m in self.models}
+            self._draw_models()
+
+    def include_untested(self):
+        if not self.running:
+            tested = self._latest_speeds()
+            self.included = {m.name: m.name not in tested for m in self.models}
             self._draw_models()
 
     @staticmethod
@@ -433,10 +437,8 @@ class LauncherApp(tk.Tk):
         self.run_summary.configure(text=f"{len(chosen)} of {len(self.models)} selected")
         tested = self._latest_speeds()
         untested = [m for m in self.models if m.name not in tested]
-        ui.show_buttons(self.pick_buttons, {
-            button for button, useful in zip(self.pick_buttons, (
-                chosen, len(chosen) < len(self.models), untested and chosen != untested)) if useful},
-            side="right", padx=(self.px(6), 0))
+        ui.show_buttons([self.untested_btn], {self.untested_btn} if untested and chosen != untested else set(),
+                        side="right", padx=(self.px(6), 0))
         self.progress_label.configure(text=self._expected(chosen, prompts, runs) if chosen and prompts
                                       else "Pick at least one model and one of the first three tests")
 

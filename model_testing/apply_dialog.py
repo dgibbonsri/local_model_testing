@@ -22,7 +22,8 @@ class ApplyDialog(Dialog):
         about.pack(anchor="w", pady=(0, px(8)))
         self.table = ui.Table(self.box, [
             ("name", "Model", 170, "w", True), ("now", "Now", 190, "w", True), ("new", "New", 190, "w", True),
-            ("note", "Note", 230, "w", True)], px, height=8, on_tick=self.toggle)
+            ("note", "Note", 230, "w", True)], px, height=8, on_tick=self.toggle,
+            on_tick_all=self.toggle_all)
         self.table.pack(fill="both", expand=True)
         self._draw()
 
@@ -30,6 +31,10 @@ class ApplyDialog(Dialog):
         if name:
             self.chosen ^= {name}
             self._draw()
+
+    def toggle_all(self, on: bool):
+        self.chosen = {name for name, *_ in self.rows} if on else set()
+        self._draw()
 
     def _draw(self):
         self.table.set_rows([{
