@@ -10,7 +10,7 @@ from . import full_context, tuning, ui
 from .metrics import fmt_duration
 from .ollama_client import Cancelled, OllamaError, show_model
 
-MINE, STORED = "My tuning settings", "Stored in Ollama (used by Pi)"
+STORED = "The settings in use"
 
 
 class FullContextDialog(tk.Toplevel):
@@ -39,9 +39,9 @@ class FullContextDialog(tk.Toplevel):
         row = ttk.Frame(box, style="Plain.TFrame")
         row.pack(fill="x", pady=px(8))
         ttk.Label(row, text="Test with", style="Card.TLabel").pack(side="left")
-        self.which = tk.StringVar(value=MINE)
+        self.which = tk.StringVar(value=STORED)
         self.which_box = ttk.Combobox(row, textvariable=self.which, width=30, values=[
-            MINE, STORED, *(str(size) for size in tuning.CONTEXTS)])
+            STORED, *(str(size) for size in tuning.CONTEXTS)])
         self.which_box.pack(side="left", padx=px(8))
         self.which_box.bind("<<ComboboxSelected>>", lambda _e: self.which_box.selection_clear())
         ttk.Label(row, text="or choose or type a context size", style="Muted.TLabel",
@@ -54,7 +54,7 @@ class FullContextDialog(tk.Toplevel):
         ttk.Button(bottom, text="Close", command=self.close).pack(side="right")
         self.start_btn = ttk.Button(bottom, style="Accent.TButton", command=self.start)
         self.stop_btn = ttk.Button(bottom, text="Stop", style="Danger.TButton", command=self.stop)
-        self.save_btn = ttk.Button(bottom, text="Save as my settings", command=self.save)
+        self.save_btn = ttk.Button(bottom, text="Apply these settings", command=self.save)
         self.message = ttk.Label(box, style="Card.TLabel", justify="left")
         ui.wrap(self.message, box)
         self.message.pack(side="bottom", anchor="w", pady=(px(8), 0))
@@ -85,11 +85,8 @@ class FullContextDialog(tk.Toplevel):
     def _settings_for(self, model) -> dict | None:
         """The settings to test a model with, or None if not known (yet). Raises ValueError."""
         which, own = self.which.get().strip(), self.app.tuning.get(model.name)
-        if which == STORED or (which == MINE and not (own or {}).get("num_ctx")):
-            stored = self.stored.get(model.name)
-            return {**stored, **own} if stored and own and which == MINE else stored
-        if which == MINE:
-            return dict(own)
+        if which == STORED:
+            return self.stored.get(model.name)
         size = tuning.clean({"num_ctx": which.replace(",", "")}).get("num_ctx")
         if not size:
             raise ValueError("Choose what to test with, or type a context size.")
@@ -241,11 +238,13 @@ class FullContextDialog(tk.Toplevel):
 
     def save(self):
         if self.savable:
-            name = next(iter(self.savable))
-            self.app._store_tuning(self.savable, f"Saved settings for {name}.")
+            self.app.apply_settings(self.savable, self._applied)
+
+    def _applied(self, names):
+        self.stored.update({name: dict(self.app.tuning[name]) for name in names if name in self.app.tuning})
+        if self.winfo_exists():
             self._draw()
-            self._say(f"Saved for {name}. Benchmarks now use these settings. To use them in Pi as well, "
-                      "use Change context on the Pi page.", ui.OK)
+            self._say(f"Applied to {', '.join(names)}. Every program now uses these settings.", ui.OK)
 
     def close(self):
         if self.busy and not self.stop_event.is_set() and not messagebox.askyesno(

@@ -57,7 +57,7 @@ python -m model_testing [--host URL] [--runs N] [--timeout SEC]
 - `model_testing/offline.py` — download models to a folder in the layout of Ollama's own
   store; install by serving that folder to Ollama as a library on 127.0.0.1, then
   renaming the result. Needs no admin rights and gives the same model ID as online.
-- `model_testing/tuning.py` — hardware detection, saved settings, and recommendations: the
+- `model_testing/tuning.py` — hardware detection and recommendations: the
   auto-tune result if it still applies to this model and hardware, or else an estimate. Also
   auto-tune, the search for the fastest settings: `plan` lists the tests and `autotune` does them.
 - `model_testing/autotune_plan.py` — the table of planned tests, their changes and progress, used by both auto-tune windows
@@ -75,6 +75,8 @@ python -m model_testing [--host URL] [--runs N] [--timeout SEC]
   `pi install` do the installing, so the result equals an online install.
 - `model_testing/skills.py` — Pi's skills: finds installed ones, searches skills.sh, downloads from
   GitHub, copies to and from the offline folder.
+- `model_testing/applied.py` — stores settings in models and gives Pi the same context, remembers what was there, and
+  undoes it. Ollama is the only place where settings are kept. `apply_dialog.py` asks first where needed.
 - `model_testing/home.py` — what the Home page says: the settings each model really has in Ollama against what auto-tune
   measured, the state of the needed programs, and the most useful thing to do next. `home_page.py` shows it.
 - `launcher.py`, `ui.py`, `models_page.py`, `pi_page.py`, `pi_dialogs.py`, `skills_page.py`, `autotune_dialog.py`, `autotune_many.py`, `autotune_plan.py`, `full_context_dialog.py`, `max_context_dialog.py` — desktop app.

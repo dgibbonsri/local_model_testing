@@ -13,7 +13,7 @@ from typing import NamedTuple
 
 from .metrics import aggregate_model, gpu_percent
 from .ollama_client import (
-    block_count, built_in, context_of, create_model, layers_of, ModelInfo, OllamaError)
+    block_count, context_of, create_model, layers_of, let_ollama_decide, ModelInfo, OllamaError)
 from .runner import run_model
 
 # key, label, minimum, maximum, explanation
@@ -31,15 +31,15 @@ _LIMITS = {key: (label, lo, hi) for key, label, lo, hi, _ in OPTIONS}
 
 HOW_TO = """\
 IN THIS APP
-On "Per model", pick a model, type values (blank = Ollama decides, not 0) and click Save, or click
-"Use recommended". Benchmarks use these settings while "With my tuning settings" is ticked on
-the Benchmarks page. They are saved in tuning.json and do not affect other programs.
+On "Per model", pick a model, type values (blank = Ollama decides, not 0) and click Apply, or click
+"Apply recommended". The settings are stored in the model itself, so every program uses them. If Pi
+has the model, Pi gets the same context. "Undo" puts back what was there before.
 Recommendations start as estimates from your hardware. "Auto-tune" finds the fastest
 settings by trying them, and its result then becomes the recommendation.
-To check a setting really helps: run a benchmark with it, then without, and compare
-the two runs under "All benchmarks" on the Results page.
+To check they really help: run a benchmark with "With the settings in use" ticked, then without it,
+which leaves threads and GPU layers to Ollama, and compare the two runs on the Results page.
 
-EVERYWHERE, FOR ONE MODEL
+AS A SEPARATE MODEL
 "Save as Ollama model" creates a copy with the settings built in, usable from any program.
 It shares the original's weights, so it takes almost no disk space. By hand:
     Put these lines in a file called Modelfile:
@@ -211,7 +211,7 @@ def clean(values: dict) -> dict:
 
 def describe(options: dict | None) -> str:
     names = {"num_ctx": "ctx", "num_gpu": "gpu", "num_thread": "threads"}
-    return " ".join(f"{names[k]}={options[k]}" for k in names if k in (options or {})) or "default"
+    return " ".join(f"{names[k]}={options[k]}" for k in names if (options or {}).get(k) is not None) or "default"
 
 
 def describe_server(settings: dict | None) -> str:
@@ -320,20 +320,12 @@ def hints(shown: dict | None, hw: Hardware | None, size_bytes: int = 0,
     """
     shown = shown or {}
 
-    def blank(key: str, otherwise: str) -> str:
-        value = built_in(shown, key)
-        if value is None:
-            return otherwise
-        return f"Blank = {value}, stored in this model" + (
-            "." if key == "num_ctx" else "; or Ollama decides if another field is filled in.")
-
     serving = context_of(shown)
-    context = blank("num_ctx", f"Blank = {serving:,}, Ollama's default here." if serving
-                    else "Blank = Ollama's default.")
+    context = f"Blank = stays {serving:,}." if serving else "Blank = stays as it is."
     if context_length:
         context += f" This model allows up to {context_length:,}."
 
-    gpu = blank("num_gpu", "Blank = Ollama puts on what fits.")
+    gpu = "Blank = Ollama puts on what fits."
     layers = layers_of(shown)
     if layers:
         gpu += f" This model has {layers} layers."
@@ -344,7 +336,7 @@ def hints(shown: dict | None, hw: Hardware | None, size_bytes: int = 0,
         gpu += (f" Too big to fit whole ({sizes})." if size_bytes >= hw.vram_bytes
                 else f" It may fit whole ({sizes}).")
 
-    threads = blank("num_thread", "Blank = Ollama decides, sometimes far too few.")
+    threads = "Blank = Ollama decides, sometimes far too few."
     if hw and hw.fast_cores:
         low = max(1, hw.fast_cores - 4)
         span = f"{low} to {hw.fast_cores}" if low < hw.fast_cores else f"{low}"
@@ -484,22 +476,8 @@ def _write_json(path: str, data: dict) -> None:
     os.replace(tmp, path)
 
 
-def load_tuning(path: str) -> dict[str, dict]:
-    try:
-        with open(path, encoding="utf-8") as f:
-            return {str(name): clean(opts) for name, opts in json.load(f).items()}
-    except FileNotFoundError:
-        return {}
-    except (OSError, ValueError, AttributeError) as e:
-        raise ValueError(f"Could not read {path}: {e}") from e
-
-
-def save_tuning(path: str, tuning: dict[str, dict]) -> None:
-    _write_json(path, {n: o for n, o in sorted(tuning.items()) if o})
-
-
 def create_tuned_model(host: str, source: str, new_name: str, options: dict) -> None:
-    create_model(host, new_name, source, options)
+    create_model(host, new_name, source, let_ollama_decide(host, source, options))
 
 
 # ---- auto-tune: find the fastest settings for one model by trying them ----

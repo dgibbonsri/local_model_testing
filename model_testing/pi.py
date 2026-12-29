@@ -346,6 +346,52 @@ def add_models(host: str, models: list, sizes: dict[str, int]) -> None:
         _write("models.json", config)
 
 
+def context_state(host: str, model: str) -> dict | None:
+    """What Pi has about the context of a model: its size, and when to summarize. None if it isn't in Pi."""
+    provider, entries = ollama_models(host)
+    if model not in entries:
+        return None
+    rules = _read("settings.json").get("compaction")
+    models = rules.get("modelOverrides") if isinstance(rules, dict) else None
+    return {"contextWindow": entries[model].get("contextWindow"),
+            "compaction": models.get(f"{provider}/{model}") if isinstance(models, dict) else None}
+
+
+def restore_context(host: str, model: str, state: dict) -> None:
+    """Put back what context_state gave. Does nothing for a model that is no longer in Pi."""
+    provider = None
+    with _locked("models.json"):
+        config = _read("models.json")
+        providers = _providers(config)
+        name = _provider_name(providers, host)
+        for entry in _models(providers[name]) if name else ():
+            if _is_chat(entry) and entry.get("id") == model:
+                provider = name
+                if state["contextWindow"] is None:
+                    entry.pop("contextWindow", None)
+                else:
+                    entry["contextWindow"] = state["contextWindow"]
+        if provider:
+            _write("models.json", config)
+    if not provider:
+        return
+    with _locked("settings.json"):
+        settings = _read("settings.json")
+        rules = settings.get("compaction")
+        models = rules.get("modelOverrides") if isinstance(rules, dict) else None
+        key = f"{provider}/{model}"
+        if (models.get(key) if isinstance(models, dict) else None) == state["compaction"]:
+            return
+        if not isinstance(models, dict):
+            settings["compaction"] = rules = rules if isinstance(rules, dict) else {}
+            models = rules["modelOverrides"] = {}
+        if state["compaction"] is None:
+            del models[key]
+        else:
+            models[key] = state["compaction"]
+        _write("settings.json", settings)
+
+
 def remove_model(host: str, model: str) -> None:
     with _locked("models.json"):
         config = _read("models.json")

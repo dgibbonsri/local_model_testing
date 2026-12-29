@@ -328,7 +328,7 @@ class ContextDialog(Dialog):
         for model in self.models:
             known = self.facts[model.name]
             for size in self.sizes if self.one else [self._size_of(model)]:
-                notes = [text for text, value in (("suggested", known["suggested"]), ("your tuned size", known["tuned"]),
+                notes = [text for text, value in (("suggested", known["suggested"]), ("tuned size", known["tuned"]),
                                                   ("now in Pi", known["now"])) if size and value == size]
                 if not self.one and known["now"] and known["now"] != size:
                     notes.append(f"now {known['now']:,}")

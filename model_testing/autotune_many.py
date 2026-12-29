@@ -92,9 +92,14 @@ class AutoTuneManyDialog(tk.Toplevel):
         return self.app.recommended.get(name) or tuning.Recommendation({}, "")
 
     def _untuned(self) -> set:
-        """Models without a usable auto-tune result, except those too big to run."""
-        return {m.name for m in self.models
-                if not self._known(m.name).speed and m.name not in self.too_big}
+        """Models without a usable auto-tune result for the context they use, except those too big to run."""
+        return {m.name for m in self.models if m.name not in self.too_big
+                and (not self._known(m.name).speed or self._other_context(m.name))}
+
+    def _other_context(self, name) -> int | None:
+        """The context a tuned model uses, if auto-tune did not try it."""
+        size = (self.app.tuning.get(name) or {}).get("num_ctx")
+        return size if size and size not in tuning.tested_sizes(self.app.measured.get(name)) else None
 
     def toggle(self, name):
         if name:
@@ -144,6 +149,8 @@ class AutoTuneManyDialog(tk.Toplevel):
         if name in self.status:
             return self.status[name]
         if self._known(name).speed:
+            if self._other_context(name):
+                return f"Not tuned for {self._other_context(name):,}", ""
             return f"Tuned {tuning.fmt_day(self.app.measured[name]['when'])}", ""
         if name in self.too_big:
             return "Too big for this computer", ""
@@ -169,7 +176,7 @@ class AutoTuneManyDialog(tk.Toplevel):
             count, count < len(self.models), untuned and untuned != self.chosen)) if useful and not self.busy},
             side="right", padx=(self.app.px(6), 0))
         better = self._better()
-        self.use_btn.configure(text=f"Use best settings for {len(better)} model{'' if len(better) == 1 else 's'}")
+        self.use_btn.configure(text=f"Apply best settings to {len(better)} model{'' if len(better) == 1 else 's'}")
         ui.show_buttons([self.start_btn, self.stop_btn, self.skip_btn, self.use_btn],
                         {self.stop_btn, self.skip_btn} if self.busy
                         else {self.start_btn, self.use_btn} if better else {self.start_btn},
@@ -309,12 +316,12 @@ class AutoTuneManyDialog(tk.Toplevel):
         self._say("Skipping. If the model is still loading, this waits for it.", ui.WARN)
 
     def use_best(self):
-        better = self._better()
-        count = f"{len(better)} model{'' if len(better) == 1 else 's'}"
-        self.app._store_tuning(better, f"Saved auto-tuned settings for {count}.")
-        self._draw()
-        if not self._better():
-            self._say(f"Saved for {count}. Benchmarks now use these settings.", ui.OK)
+        self.app.apply_settings(self._better(), self._applied)
+
+    def _applied(self, names):
+        if self.winfo_exists():
+            self._draw()
+            self._say(f"Applied to {', '.join(names)}. Undo is on the Home and Tuning pages.", ui.OK)
 
     def close(self):
         if self.busy and not self.stop_event.is_set() and not messagebox.askyesno(

@@ -8,8 +8,8 @@ from concurrent.futures import ThreadPoolExecutor
 from tkinter import messagebox, ttk
 import tkinter as tk
 
-from . import catalog, home, pi, pi_context, pi_offline, pi_places, skills, tuning, ui
-from .ollama_client import OllamaError, show_model, store_options
+from . import applied, catalog, full_context, pi, pi_context, pi_offline, pi_places, skills, tuning, ui
+from .ollama_client import OllamaError, show_model
 from .pi_dialogs import ContextDialog, FoldersDialog, ServerDialog
 from .skills_page import SkillLists
 
@@ -303,7 +303,7 @@ class PiPage(SkillLists, ttk.Frame):
                 if ticket != self.reads_id:
                     return
                 try:
-                    used[name] = home.in_use(show_model(host, name))
+                    used[name] = full_context.stored_settings(show_model(host, name))
                     reads[name] = used[name].get("num_ctx")
                 except (OllamaError, ValueError, TypeError, AttributeError):
                     pass
@@ -311,6 +311,7 @@ class PiPage(SkillLists, ttk.Frame):
             def show():
                 if ticket == self.reads_id:
                     self.reads, self.used, self.used_known = reads, used, True
+                    self.app.set_in_use(used)
                     self._draw()
             self.app.call(show)
         threading.Thread(target=work, daemon=True).start()
@@ -591,10 +592,10 @@ class PiPage(SkillLists, ttk.Frame):
 
     def _facts(self, model) -> dict:
         """What is known about context sizes of a model, for the window that asks for one."""
-        rec, own = self.app.recommended.get(model.name), self.app.tuning.get(model.name) or {}
+        rec = self.app.recommended.get(model.name)
         found = self.app.measured.get(model.name) if rec and rec.speed else None
         now = self.in_pi.get(model.name, {}).get("contextWindow")
-        tuned = own.get("num_ctx") or (rec.options.get("num_ctx") if found else None)
+        tuned = rec.options.get("num_ctx") if found else None
         return {"now": now if isinstance(now, int) else None, "tuned": tuned,
                 "suggested": pi_context.suggest(self.usage, tuned, model.context_length),
                 "speeds": {size: t["speed"] for size, t in tuning.tested_sizes(found).items()}}
@@ -614,29 +615,25 @@ class PiPage(SkillLists, ttk.Frame):
 
     def _add(self, models, label, known, sizes, both):
         app, host, usage = self.app, self.app.host, self.usage
-        wanted = {}
+        jobs = []
         for m in models if both else ():
-            rec = app.recommended.get(m.name)
-            wanted[m.name] = tuning.options_for(
-                sizes[m.name], app.tuning.get(m.name), app.measured.get(m.name) if rec and rec.speed else None,
-                app.hardware) if tuning.is_local(host) else {"num_ctx": sizes[m.name]}
+            rec, size = app.recommended.get(m.name), sizes[m.name]
+            found = app.measured.get(m.name) if rec and rec.speed else None
+            # What was measured with this size is better than what happens to be in use.
+            own = None if size in tuning.tested_sizes(found) else app.tuning.get(m.name)
+            jobs.append((m, tuning.options_for(size, own, found, app.hardware) if tuning.is_local(host)
+                         else {**(app.tuning.get(m.name) or {}), "num_ctx": size}))
 
         def job(progress):
-            for name, options in wanted.items():
-                if self.stop_event.is_set():
-                    raise pi.PiStopped()
-                progress(f"Storing the settings of {name} in Ollama…")
-                try:
-                    store_options(host, name, options)
-                except OllamaError as e:
-                    raise pi.PiError(f"Pi was not changed, because Ollama could not store the settings. {e} "
-                                     "To change only Pi, untick the box for Ollama.") from e
+            if both:
+                return applied.apply(host, jobs, usage, set(sizes), app.keep_change, progress, self.stop_event.is_set)
             pi.add_models(host, models, sizes)
             pi.set_budgets(pi.ollama_models(host)[0], {
                 name: pi_context.budget(size, usage) for name, size in sizes.items()})
+            return []
 
-        def done(_result):
-            self.reads.update({name: options["num_ctx"] for name, options in wanted.items()})
+        def done(changes):
+            app.settings_changed({c["model"]: c["after"] for c in changes})
             if not known:
                 return f"Added {label} to Pi. In Pi, type /model to choose."
             return (f"Pi now uses {sizes[models[0].name]:,} tokens of context for {label}." if len(models) == 1
@@ -814,8 +811,11 @@ class PiPage(SkillLists, ttk.Frame):
         if url and url.startswith("https://"):
             webbrowser.open(url)
 
-    def _work(self, doing, job, done):
-        """Run job(progress) in the background, then done(result), which returns the message."""
+    def _work(self, doing, job, done, title=""):
+        """Run job(progress) in the background, then done(result), which returns the message.
+
+        With a title, problems also open a window, because another one may cover this page.
+        """
         app = self.app
         if self.working:
             return
@@ -830,6 +830,7 @@ class PiPage(SkillLists, ttk.Frame):
         self._say(doing)
         app.notify(doing)
         self._draw_buttons()
+        app.draw_home()
 
         def progress(line):
             app.call(lambda: self._say(line))
@@ -843,6 +844,8 @@ class PiPage(SkillLists, ttk.Frame):
             except Exception as e:
                 error = str(e)
                 app.call(lambda: self._finished(lambda: error, "error"))
+                if title:
+                    app.call(lambda: messagebox.showerror(title, error, parent=app.focus_get() or app))
         self.worker = threading.Thread(target=work, daemon=True)
         self.worker.start()
 

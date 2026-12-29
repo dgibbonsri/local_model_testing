@@ -6,3 +6,4 @@ __pycache__/
 *.pyc
 offline_models/
 settings.json
+applied.json

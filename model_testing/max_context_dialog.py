@@ -180,7 +180,7 @@ class MaxContextDialog(tk.Toplevel):
         good = result and full_context.works(result) and result["options"] != self.app.tuning.get(self.name.get())
         self.savable = result["options"] if good else None
         if good:
-            self.save_btn.configure(text=f"Save {int(row):,} as my setting")
+            self.save_btn.configure(text=f"Apply {int(row):,}")
         ui.show_buttons([self.start_btn, self.stop_btn, self.save_btn],
                         {self.stop_btn} if self.busy else {self.start_btn, self.save_btn} if good
                         else {self.start_btn}, side="left", padx=(0, self.app.px(6)))
@@ -270,11 +270,12 @@ class MaxContextDialog(tk.Toplevel):
 
     def save(self):
         if self.savable:
-            name, options = self.name.get(), self.savable
-            self.app._store_tuning({name: options}, f"Saved settings for {name}.")
+            self.app.apply_settings({self.name.get(): self.savable}, self._applied)
+
+    def _applied(self, names):
+        if self.winfo_exists():
             self._draw()
-            self._say(f"Saved {options['num_ctx']:,} for {name}. Benchmarks now use it. To use it in Pi as well, "
-                      "use Change context on the Pi page.", ui.OK)
+            self._say(f"Applied to {', '.join(names)}. Every program now uses this context.", ui.OK)
 
     def close(self):
         if self.busy and not self.stop_event.is_set() and not messagebox.askyesno(

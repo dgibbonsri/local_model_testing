@@ -17,7 +17,8 @@ from tkinter import messagebox, simpledialog, ttk
 ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
 
-from model_testing import catalog, full_context, programs, tuning, ui
+from model_testing import applied, catalog, full_context, programs, tuning, ui
+from model_testing.apply_dialog import ApplyDialog
 from model_testing.autotune_dialog import AutoTuneDialog
 from model_testing.autotune_many import AutoTuneManyDialog
 from model_testing.full_context_dialog import FullContextDialog
@@ -64,7 +65,7 @@ NO_RECOMMENDATION = tuning.Recommendation({}, "")
 
 class LauncherApp(tk.Tk):
     out_dir = os.path.join(ROOT, "results")
-    tuning_path = os.path.join(ROOT, "tuning.json")
+    applied_path = os.path.join(ROOT, "applied.json")
     measured_path = os.path.join(ROOT, "autotune.json")
     full_path = os.path.join(ROOT, "fullcontext.json")
     settings_path = os.path.join(ROOT, "settings.json")
@@ -97,7 +98,8 @@ class LauncherApp(tk.Tk):
         self.report = None         # benchmark of the row selected on the Results page
         self.board_runs = {}       # Results row -> (benchmark folder, summary)
         self.hardware = tuning.detect_hardware()
-        self.tuning = {}           # model name -> {option: value}
+        self.tuning = {}           # model name -> {option: value} stored in it, as Ollama told
+        self.changes = applied.load(self.applied_path)  # settings applied earlier, for Undo
         self.measured = tuning.load_measured(self.measured_path)  # model name -> auto-tune result
         self.full_results = full_context.load(self.full_path)  # model name -> tests with a full context
         self.recommended = {}      # model name -> tuning.Recommendation
@@ -105,10 +107,6 @@ class LauncherApp(tk.Tk):
 
         self._build_ui()
         self._restore_options()
-        try:
-            self.tuning = tuning.load_tuning(self.tuning_path)
-        except ValueError as e:
-            self.notify(f"Tuning settings ignored. {e}", "warn")
         self.reload_reports()
         self.load_server_settings()
         self.refresh_models()
@@ -287,7 +285,7 @@ class LauncherApp(tk.Tk):
         second = line("Run")
         second.pack(fill="x", pady=(px(8), 0))
         number(second, "times each", self.runs_var, 1, 20)
-        ticks(second, ("With my tuning settings", self.use_tuning_var))
+        ticks(second, ("With the settings in use", self.use_tuning_var))
         ttk.Label(second, text="Note", style="Muted.TLabel").pack(side="left", padx=(px(4), px(6)))
         self.more_options_btn = ttk.Button(second, text="More options", command=self.toggle_options)
         self.more_options_btn.pack(side="right")
@@ -345,6 +343,12 @@ class LauncherApp(tk.Tk):
             self.more_options.pack(fill="x", pady=(self.px(8), 0))
         self.more_options_btn.configure(text="More options" if shown else "Fewer options")
 
+    def _benchmark_settings(self) -> dict:
+        """The settings to test each model with: those in use, or else their context with the rest left to Ollama."""
+        if self.use_tuning_var.get():
+            return dict(self.tuning)
+        return {name: {"num_ctx": used["num_ctx"]} for name, used in self.tuning.items() if used.get("num_ctx")}
+
     def _option_vars(self) -> dict:
         return {"runs": self.runs_var, "timeout": self.timeout_var, "tuning": self.use_tuning_var,
                 "long_input": self.long_var, "smartness": self.smartness_var,
@@ -389,7 +393,7 @@ class LauncherApp(tk.Tk):
         speeds, rows = self._latest_speeds(), []
         for m in self.models:
             on = self.included.get(m.name, True)
-            options = self.tuning.get(m.name) if self.use_tuning_var.get() else None
+            options = self._benchmark_settings().get(m.name)
             fits = self._fits(self.recommended.get(m.name, NO_RECOMMENDATION))
             if fits == "GPU + CPU" and not self.hardware.vram_bytes:
                 fits = "CPU"
@@ -907,8 +911,8 @@ class LauncherApp(tk.Tk):
         row = ttk.Frame(edit, style="Plain.TFrame")
         row.grid(row=9, column=0, columnspan=3, sticky="w", pady=(px(10), 0))
         self.tuning_buttons = [ttk.Button(row, text=text, command=command, style=style) for text, command, style in (
-            ("Save", self.apply_tuning, "Accent.TButton"), ("Auto-tune…", self.open_autotune, "TButton"),
-            ("Use recommended", self.use_recommended, "TButton"), ("Reset to default", self.reset_tuning, "TButton"),
+            ("Apply", self.apply_tuning, "Accent.TButton"), ("Undo", self.undo_tuning, "TButton"), ("Auto-tune…", self.open_autotune, "TButton"),
+            ("Apply recommended", self.use_recommended, "TButton"), ("Let Ollama decide", self.reset_tuning, "TButton"),
             ("Save as Ollama model…", self.save_tuned_model, "TButton"))]
 
         table = ui.card(view, px=px)
@@ -916,13 +920,14 @@ class LauncherApp(tk.Tk):
         top = ttk.Frame(table, style="Plain.TFrame")
         top.pack(fill="x", pady=(0, px(6)))
         ttk.Label(top, text="Settings per model", style="Head.TLabel").pack(side="left")
-        self.recommend_all_btn = ttk.Button(top, text="Use recommended for all", command=self.use_recommended_all)
+        self.recommend_all_btn = ttk.Button(top, text="Apply recommended to all…", command=self.use_recommended_all)
+        self.undo_all_btn = ttk.Button(top, command=lambda: self.undo_settings(self.last_batch()))
         self.tune_many_btn = ttk.Button(top, text="Auto-tune several…", command=self.open_autotune_many)
         self.full_btn = ttk.Button(top, text="Test full context…", command=lambda: self.open_full_context(self.tuning_table.selected()))
         self.tuning_table = ui.Table(table, [
             ("name", "Model", 165, "w", True),
             ("good", "Good for", 115, "w", False), ("can", "Can do", 190, "w", False),
-            ("mine", "Your settings", 160, "w", True), ("rec", "Recommended", 160, "w", True),
+            ("mine", "In use", 160, "w", True), ("rec", "Recommended", 160, "w", True),
             ("basis", "Based on", 145, "w", False)],
             px, height=5, on_select=self._show_tuning, drop=("can",))
         self.tuning_table.pack(fill="both", expand=True)
@@ -1012,8 +1017,8 @@ class LauncherApp(tk.Tk):
             self.clipboard_append(self.server_commands[which])
             self.notify("Copied. Paste it into a terminal while this app is open.", "ok")
 
-    def _refresh_tuning(self):
-        """Work out recommendations again and redraw everything that shows them."""
+    def _refresh_tuning(self, reread=True):
+        """Work out recommendations again and redraw everything that shows them. `reread`: also ask Ollama and Pi."""
         local = tuning.is_local(self.host)
         self.recommended = tuning.recommend_all(
             [(m.name, m.size_bytes, m.context_length) for m in self.models],
@@ -1035,13 +1040,16 @@ class LauncherApp(tk.Tk):
         self.tuning_table.set_rows(rows)
         differs = any(rec.options and rec.options != (self.tuning.get(name) or {})
                       for name, rec in self.recommended.items())
-        ui.show_buttons([self.full_btn, self.tune_many_btn, self.recommend_all_btn], {
+        batch = self.last_batch()
+        self.undo_all_btn.configure(text=f"Undo for {len(batch)} models")
+        ui.show_buttons([self.full_btn, self.tune_many_btn, self.recommend_all_btn, self.undo_all_btn], {
             button for button, useful in ((self.full_btn, local and self.models),
                                           (self.tune_many_btn, local and self.models),
-                                          (self.recommend_all_btn, differs)) if useful},
+                                          (self.recommend_all_btn, differs), (self.undo_all_btn, len(batch) > 1)) if useful},
             side="right", padx=(self.px(6), 0))
         self.models_page.refresh()
-        self.pi_page.refresh()
+        if reread:
+            self.pi_page.refresh()
         self._draw_picks()
         self._draw_models()
         self.draw_home()
@@ -1066,8 +1074,8 @@ class LauncherApp(tk.Tk):
         if not (model and mine):
             return ""
         result = full_context.find(self.full_results, model, mine)
-        return (f"\nYour settings with a full context: {full_context.verdict(result)[0]}." if result
-                else "\nYour settings were not tested with a full context yet.")
+        return (f"\nThe settings in use with a full context: {full_context.verdict(result)[0]}." if result
+                else "\nThe settings in use were not tested with a full context yet.")
 
     def _typed(self) -> dict:
         return {key: var.get().strip() for key, var in self.tuning_vars.items()}
@@ -1081,8 +1089,8 @@ class LauncherApp(tk.Tk):
             return
         name = self.edited
         mine, rec = self.tuning.get(name) or {}, self.recommended.get(name, NO_RECOMMENDATION).options
-        useful = (self._unsaved(), tuning.is_local(self.host), rec and (rec != mine or self._unsaved()),
-                  mine or any(self._typed().values()), any(self._typed().values()))
+        useful = (self._unsaved(), self.undoable(name), tuning.is_local(self.host), rec and (rec != mine or self._unsaved()),
+                  "num_thread" in mine or "num_gpu" in mine, any(self._typed().values()))
         ui.show_buttons(self.tuning_buttons, {b for b, on in zip(self.tuning_buttons, useful) if on and name},
                         side="left", padx=(0, self.px(6)))
 
@@ -1112,18 +1120,106 @@ class LauncherApp(tk.Tk):
             self.call(lambda: (self.shown.update({key: shown}), self._show_hints()))
         threading.Thread(target=work, daemon=True).start()
 
-    def _store_tuning(self, changes: dict, message: str):
-        updated = {**self.tuning, **changes}
-        try:
-            tuning.save_tuning(self.tuning_path, updated)
-        except OSError as e:
-            self.notify(f"Could not save settings. {e}", "error")
+    def set_in_use(self, used: dict):
+        """Ollama told which settings its models have."""
+        if used != self.tuning:
+            self.tuning = used
+            self._refresh_tuning(reread=False)
+
+    def settings_changed(self, changes: dict):
+        """These models have new settings now: model name -> all options, None for what Ollama decides."""
+        if not changes:
             return
-        self.tuning = updated
+        used = {**self.tuning, **{name: {k: v for k, v in options.items() if v is not None}
+                                  for name, options in changes.items()}}
+        self.shown = {key: value for key, value in self.shown.items() if key[2] not in changes}  # ask again
         if self.edited in changes:
             self.edited = None  # fill the fields again
-        self._refresh_tuning()
-        self.notify(message, "ok")
+        self.pi_page.used = used
+        self.set_in_use(used)
+
+    def keep_change(self, change: dict):
+        """Remember a change so that it can be undone. Called from worker threads."""
+        self.changes = [c for c in self.changes if c is not change] + [change]
+        self._save_changes()
+
+    def _save_changes(self):
+        try:
+            applied.save(self.applied_path, self.changes)
+        except OSError as e:
+            error = str(e)
+            self.call(lambda: self.notify(f"Undo will only work until you close the app. {error}", "warn"))
+
+    def undoable(self, name) -> dict | None:
+        return applied.last(self.changes, self.host, name, self.tuning.get(name))
+
+    def last_batch(self) -> list[str]:
+        """Models that were changed together last, and can still be undone."""
+        found = [c for c in map(self.undoable, [m.name for m in self.models]) if c]
+        newest = max((c["batch"] for c in found), default="")
+        return [c["model"] for c in found if c["batch"] == newest]
+
+    def apply_settings(self, changes: dict, then=None):
+        """Store settings in models, and give Pi the same context for those it has. then(names) follows if it worked.
+
+        Asks first if there are several, or if the context is small for Pi.
+        """
+        page, host = self.pi_page, self.host
+        models = {m.name: m for m in self.models if m.name in changes}
+        problem = self.busy_reason()
+        if problem or not models:
+            self.notify(problem or "These models are no longer installed.", "warn")
+            return
+
+        def go(names):
+            def done(made):
+                self.settings_changed({c["model"]: c["after"] for c in made})
+                if then:
+                    then(names)
+                if not made:
+                    return "These settings were already in use."
+                both = " and Pi" if any(c["pi"] for c in made) else ""
+                return f"Applied to {', '.join(c['model'] for c in made)} in Ollama{both}. Undo puts the old settings back."
+            jobs, in_pi = [(models[name], changes[name]) for name in names], set(page.in_pi)
+            page._work("Applying settings…", lambda progress: applied.apply(
+                host, jobs, page.usage, in_pi, self.keep_change, progress, page.stop_event.is_set), done, "Apply settings")
+
+        def ask():
+            rows = []
+            for name in models:
+                now = self.tuning.get(name) or {}
+                size = changes[name].get("num_ctx") or now.get("num_ctx")
+                rows.append((name, now, {**changes[name], "num_ctx": size},
+                             applied.room_in_pi(size, page.usage)[1] if name in page.in_pi else ""))
+            if len(rows) > 1 or rows[0][3]:
+                ApplyDialog(self, rows, go)
+            else:
+                go(list(models))
+        if set(models) & set(page.in_pi):
+            self.notify("Checking how much context your Pi needs…")
+            page.measure(ask)
+        else:
+            ask()
+
+    def undo_settings(self, names):
+        """Put back what these models had before their last change."""
+        changes = [c for c in map(self.undoable, names) if c]
+        problem = self.busy_reason()
+        if problem or not changes:
+            self.notify(problem or "There is nothing to undo for this model.", "warn")
+            return
+
+        def job(progress):
+            for change in changes:
+                progress(f"Putting back the settings of {change['model']}…")
+                applied.undo(change)
+                self.changes = [c for c in self.changes if c is not change]
+                self._save_changes()
+
+        def done(_result):
+            self.settings_changed({c["model"]: c["before"] for c in changes})
+            return "Undone: " + "; ".join(f"{c['model']} has {tuning.describe(c['before'])} again" for c in changes) + "."
+        self.pi_page._work("Undoing…", job, done, "Undo")
 
     def store_measurement(self, model, result: dict):
         """Make an auto-tune result the recommendation for its model."""
@@ -1152,18 +1248,19 @@ class LauncherApp(tk.Tk):
     def apply_tuning(self):
         name, options = self.tuning_table.selected(), self._read_tuning_fields()
         if name and options is not None:
-            self._store_tuning({name: options}, f"Saved settings for {name}.")
+            self.apply_settings({name: options})
+
+    def undo_tuning(self):
+        self.undo_settings([self.tuning_table.selected()])
 
     def use_recommended(self):
         name = self.tuning_table.selected()
         if name:
-            self._store_tuning({name: self.recommended[name][0]},
-                               f"{name} now uses the recommended settings.")
+            self.apply_settings({name: self.recommended[name].options})
 
     def use_recommended_all(self):
-        if self.recommended:
-            self._store_tuning({n: rec.options for n, rec in self.recommended.items()},
-                               "All models now use their recommended settings.")
+        self.apply_settings({name: rec.options for name, rec in self.recommended.items()
+                             if rec.options and rec.options != self.tuning.get(name)})
 
     def open_autotune(self, context=None):
         """For the model selected on the Tuning page; `context` is the size to start with."""
@@ -1207,7 +1304,7 @@ class LauncherApp(tk.Tk):
     def reset_tuning(self):
         name = self.tuning_table.selected()
         if name:
-            self._store_tuning({name: {}}, f"{name} is back to Ollama's defaults.")
+            self.apply_settings({name: {}})  # the context stays: Ollama can't forget one
 
     def save_tuned_model(self):
         source, options = self.tuning_table.selected(), self._read_tuning_fields()
@@ -1312,7 +1409,7 @@ class LauncherApp(tk.Tk):
             "verbose": self.verbose_var.get(), "smartness": self.smartness_var.get(),
             "long_input": self.long_var.get(), "note": self.note_var.get().strip(),
             "stop_on_error": self.stop_on_error_var.get(),
-            "tuning": dict(self.tuning) if self.use_tuning_var.get() else {},
+            "tuning": self._benchmark_settings(),
         }
         self.models_page._save_setting("benchmark", {
             **{name: var.get() for name, var in self._option_vars().items()},

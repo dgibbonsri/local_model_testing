@@ -100,7 +100,9 @@ class HomePage(ttk.Frame):
         self.tune_btn = ttk.Button(row, text="Auto-tune…", command=self.tune)
         self.context_btn = ttk.Button(row, text="Change context…", command=lambda: self.go_pi("models", self.table.selected()))
         self.tuning_btn = ttk.Button(row, text="Tuning settings", command=self.go_tuning)
-        self.model_buttons = [self.tune_btn, self.context_btn, self.tuning_btn]
+        self.apply_btn = ttk.Button(row, text="Apply fastest", style="Accent.TButton", command=self.apply)
+        self.undo_btn = ttk.Button(row, text="Undo", command=lambda: app.undo_settings([self.table.selected()]))
+        self.model_buttons = [self.apply_btn, self.undo_btn, self.tune_btn, self.context_btn, self.tuning_btn]
         for button in self.model_buttons:
             button.pack(side="left", padx=(0, px(6)))
         ttk.Button(row, text="Add a model", command=lambda: self.go_models("recommended")).pack(side="right")
@@ -264,10 +266,19 @@ class HomePage(ttk.Frame):
         self.about.configure(text=f"{name}: {status.about}" if status and status.about else
                              "" if status or not app.connected else
                              "Models you install are listed here with the settings they use.")
-        ready = "normal" if name and not app.running else "disabled"
+        back = app.undoable(name)
+        if back:
+            self.about.configure(text=f"{self.about.cget('text')} Undo goes back to {tuning.describe(back['before'])}.")
+        ready = "normal" if name and not app.running and not app.pi_page.working else "disabled"
+        self.apply_btn.configure(state=ready if self._fastest(name) else "disabled")
+        self.undo_btn.configure(state=ready if back else "disabled")
         self.tune_btn.configure(state=ready if tuning.is_local(app.host) else "disabled")
         self.context_btn.configure(state=ready if app.pi_page.version else "disabled")
         self.tuning_btn.configure(state=ready)
+
+    def _fastest(self, name) -> dict | None:
+        rec = self.app.recommended.get(name)
+        return home.fastest(self.app.pi_page.used.get(name), self.app.measured.get(name), bool(rec and rec.speed))
 
     def _draw_pi(self):
         page = self.app.pi_page
@@ -347,6 +358,13 @@ class HomePage(ttk.Frame):
         self.app.tuning_table.select(self.table.selected() or "")
         self.app.show_page("tuning")
         self.app.show_tuning("models")
+
+    def apply(self):
+        """Use the fastest measured settings for the context the selected model has."""
+        name = self.table.selected()
+        options = self._fastest(name)
+        if options:
+            self.app.apply_settings({name: options})
 
     def tune(self):
         """Auto-tune the selected model for the context it has now."""

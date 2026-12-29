@@ -7,8 +7,9 @@ import sys
 from typing import NamedTuple
 
 from . import tuning
-from .ollama_client import built_in, context_of, too_old
+from .ollama_client import too_old
 
+FIXABLE = FAILED, OTHERS, SLOWER = "Failed when tested", "Not the tuned settings", "Can be faster"
 CLOSE = 0.97  # within 3% counts as equally fast, as in auto-tune
 
 
@@ -17,12 +18,6 @@ class Status(NamedTuple):
     tag: str            # row color of ui.Table: "best", "warn", "error" or "muted"
     about: str          # the same in a sentence or two
     speed: float | None = None  # measured with exactly the settings in use
-
-
-def in_use(shown: dict) -> dict:
-    """The settings every program gets from an installed model. Those Ollama decides are left out."""
-    found = {"num_ctx": context_of(shown), **{key: built_in(shown, key) for key in ("num_gpu", "num_thread")}}
-    return {key: value for key, value in found.items() if value is not None}
 
 
 def model_status(used: dict | None, measured: dict | None, still_counts: bool) -> Status:
@@ -37,17 +32,25 @@ def model_status(used: dict | None, measured: dict | None, still_counts: bool) -
     size = used.get("num_ctx")
     trial = next((t for t in measured["trials"] if t["options"] == used), None)
     if trial and not trial["speed"]:
-        return Status("Failed when tested", "error", "These settings did not work during auto-tune.")
+        return Status(FAILED, "error", "These settings did not work during auto-tune.")
     best = tuning.tested_sizes(measured).get(size)
     if not best:
         return Status("Context not tested", "warn", (f"Auto-tune did not try a context of {size:,}" if size else
                       "The context is not known") + ", so the best settings for it are not known.")
     fastest = f"{tuning.describe(best['options'])} was the fastest with this context, at {best['speed']:.1f} tok/s"
     if not trial:
-        return Status("Not the tuned settings", "warn", f"These exact settings were not tested. {fastest}.")
+        return Status(OTHERS, "warn", f"These exact settings were not tested. {fastest}.")
     if trial["speed"] < CLOSE * best["speed"]:
-        return Status("Can be faster", "warn", f"{fastest}; these settings reached {trial['speed']:.1f}.", trial["speed"])
+        return Status(SLOWER, "warn", f"{fastest}; these settings reached {trial['speed']:.1f}.", trial["speed"])
     return Status("✓ Optimised", "best", "The fastest that auto-tune found with this context.", trial["speed"])
+
+
+def fastest(used: dict | None, measured: dict | None, still_counts: bool) -> dict | None:
+    """Measured settings that beat the ones in use with the same context, or None."""
+    if model_status(used, measured, still_counts).text not in FIXABLE:
+        return None
+    best = tuning.tested_sizes(measured).get(used.get("num_ctx"))
+    return best and best["options"]
 
 
 class App(NamedTuple):

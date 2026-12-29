@@ -16,7 +16,7 @@ without internet, and manages the Pi coding agent.
 - **Home** - what is set up on this computer, with links to where each thing can be changed: its CPU, GPU and memory;
   whether Ollama, Python, Node.js and Pi are installed; Ollama's settings and models; and your Pi setup. For each
   model it shows the context, CPU threads and GPU layers that programs really get from Ollama, and whether auto-tune
-  found those to be the fastest. The line at the top names the most useful thing to do next. Free memory and
+  found those to be the fastest. **Apply fastest** uses the best ones measured for the same context. The line at the top names the most useful thing to do next. Free memory and
   loaded models are looked up every 10 seconds while you use the page.
 - **Tests** - two pages, Benchmarks and Results:
   - **Benchmarks** - tick the models and prompts to test, then Run benchmark. Shows progress, a
@@ -58,7 +58,7 @@ python -m model_testing --verbose
 - `--exclude name1,name2` — skip models
 - `--stop-on-error` — abort at first model error (default: continue)
 - `--tuning saved|recommended|none` — per-model settings to use (default `saved`,
-  i.e. those set on the app's Tuning page)
+  i.e. those stored in each model; `none` leaves threads and GPU layers to Ollama)
 - `--smartness` — also ask the 27 smartness questions
 - `--skip-long` — skip the long-input test
 - `--note TEXT` — label saved with the benchmark
@@ -74,36 +74,45 @@ longer used, and is deleted together with its benchmark.
 ## Tuning
 The app's **Tuning** page sets context size (`num_ctx`), GPU layers (`num_gpu`) and
 CPU threads (`num_thread`) per model, recommends values for this computer, and
-explains how to make them permanent. "Save as Ollama model" creates a copy with
-the settings built in. Settings are stored in `tuning.json` (not committed).
+gives the reason. "Save as Ollama model" leaves the model alone and creates a copy with the settings built in.
+
+**Apply** stores the settings in the model itself, so every program uses them, and gives Pi the same context if it has
+the model. What the app shows as "In use" is always what Ollama has. With several models, or a context that leaves Pi
+little room, a window first shows what would change; models that would get too small for Pi start unticked.
+
+**Undo**, on the Tuning and Home pages, puts back what a model and Pi had before the last change, step by step. It isn't
+offered once something else has changed the model, or it was installed again. Changes are kept in `applied.json` (not
+committed). Ollama can't forget a stored context, so a model that had none keeps the size it got from Ollama's default.
+Earlier versions kept settings for benchmarks only in `tuning.json`; that file is no longer used.
+
 Under each field the app says what leaving it blank means (Ollama decides, which is not 0) and
 which values make sense for that model and computer.
 
 Recommendations start as estimates from model size, GPU memory, RAM, CPU cores and
 earlier out-of-memory errors. After an auto-tune, its best result becomes the
-recommendation, whether or not you save it as your settings; "Based on" shows which kind
+recommendation, whether or not you apply it; "Based on" shows which kind
 each one is. The app returns to the estimate if the model or hardware changes, or if the
 measured settings later run out of GPU memory. Everything auto-tune tried is kept in
 `autotune.json` (not committed) and shown under "Saved results" when you open Auto-tune for that model again; any
-row that worked can be saved as your settings.
+row that worked can be applied.
 
 Auto-tune needs the context size you want to use; "compare up to" also tests every common size up to that one, to
 show what more context costs. You can leave out trying GPU layers or CPU threads to save time.
 
 The window lists every test before you start. Untick those you don't want, or add your own number of CPU threads or GPU
-layers. The order is: your saved settings; where the model runs (Ollama decides, all on the GPU if the model is smaller than
+layers. The order is: the settings in use; where the model runs (Ollama decides, all on the GPU if the model is smaller than
 its memory, a few more layers than Ollama picks, CPU only); CPU threads (all main cores, two fewer, four fewer), using the
 fastest so far; then more context. "+ best GPU" and "+ best so far" mean that part depends on earlier tests. While it runs,
 each test shows whether it is waiting, running, done or skipped, and why it was skipped. The fastest with at least the context
 you need wins; within 3% counts as equal, and then more context wins. If you untick tests, their earlier results still count.
 
 **Auto-tune several…** does this for all the models you tick, one after another; those without a usable
-result start ticked. Select a model to see and change its tests, or change those of all ticked models at once. Each result is kept as soon as its model is done, so you can skip a model or stop at any time.
-At the end, one button saves the best settings for all of them.
+result for the context they use start ticked. Select a model to see and change its tests, or change those of all ticked models at once. Each result is kept as soon as its model is done, so you can skip a model or stop at any time.
+At the end, one button applies the best settings to all of them.
 
 **Test full context…** checks whether a model really copes with the context you gave it. It fills about 95% of it with text,
 then asks for facts hidden at the beginning, middle and end. Benchmarks and auto-tune use short texts, so they don't show
-this. Test your own settings, those stored in Ollama (which Pi uses), or any size. The result says whether it ran out of memory,
+this. Test the settings in use, or any size. The result says whether it ran out of memory,
 missed facts, was slow to read, or left hardly any memory free. "Passed" means it worked at that moment: with more programs
 open there is less memory. Results are kept in `fullcontext.json` (not committed) and shown on the Tuning page.
 
@@ -226,7 +235,7 @@ for the chat, or else the smallest common size that does. Saving changes three t
 - The Ollama model, unless you untick the box: the same size, because Ollama silently drops what doesn't fit, plus
   the best known CPU threads and GPU layers, because Pi can't pass those on. GPU layers are left to Ollama when the
   context is bigger than what they were tuned for. This applies to every program that uses the model, until it is
-  updated or reinstalled.
+  updated or reinstalled. Undo on the Home and Tuning pages takes back both this and the change in Pi.
 - Pi's `settings.json` (`compaction.modelOverrides`): when to summarize a chat. Pi's default is when fewer than 16,384
   tokens are free, which with a small context would be all the time.
 

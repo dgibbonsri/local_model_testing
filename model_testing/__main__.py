@@ -6,11 +6,12 @@ import os
 import sys
 import time
 
-from .ollama_client import list_models, OllamaError
+from .full_context import stored_settings
+from .ollama_client import list_models, OllamaError, show_model
 from .runner import run_model
 from .report import write_reports
 from .questions import PROMPTS
-from .tuning import describe, detect_hardware, is_local, load_measured, load_tuning, recommend_all
+from .tuning import describe, detect_hardware, is_local, load_measured, recommend_all
 
 
 def parse_args():
@@ -25,7 +26,7 @@ def parse_args():
     ap.add_argument("--verbose", action="store_true", help="Print per-run progress")
     ap.add_argument("--exclude", default="", help="Comma-separated model names to skip")
     ap.add_argument("--tuning", choices=["saved", "recommended", "none"], default="saved",
-                    help="Settings to use: saved on the app's Tuning page (default), recommended, or none")
+                    help="Settings to use: saved in each model (default), recommended, or none: Ollama decides")
     ap.add_argument("--smartness", action="store_true",
                     help="Also ask the smartness questions (several minutes on slow models)")
     ap.add_argument("--skip-long", action="store_true", help="Skip the long-input test")
@@ -65,11 +66,10 @@ def main() -> int:
 
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     measured = load_measured(os.path.join(root, "autotune.json"))
-    tuning = {}
     if args.tuning == "saved":
         try:
-            tuning = load_tuning(os.path.join(root, "tuning.json"))
-        except ValueError as e:
+            tuning = {m.name: stored_settings(show_model(args.host, m.name)) for m in models}
+        except (OllamaError, ValueError) as e:
             print(f"Error: {e}", file=sys.stderr)
             return 2
     elif args.tuning == "recommended":
@@ -79,6 +79,13 @@ def main() -> int:
         found = recommend_all([(m.name, m.size_bytes, m.context_length) for m in models],
                               detect_hardware(), os.path.abspath(args.out), measured)
         tuning = {name: rec.options for name, rec in found.items()}
+    else:
+        try:  # the context has to be named, or else the settings in the model count
+            tuning = {m.name: {"num_ctx": stored_settings(show_model(args.host, m.name)).get("num_ctx")} for m in models}
+        except (OllamaError, ValueError) as e:
+            print(f"Error: {e}", file=sys.stderr)
+            return 2
+        tuning = {name: options for name, options in tuning.items() if options["num_ctx"]}
 
     results = []
     for m in models:

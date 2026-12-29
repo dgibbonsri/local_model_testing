@@ -2,6 +2,7 @@ import unittest
 from unittest import mock
 
 from model_testing import home
+from model_testing.full_context import stored_settings
 from model_testing.ollama_client import loaded_models
 from model_testing.programs import Installed
 from tests.fake_ollama import FakeOllama
@@ -38,11 +39,19 @@ class ModelStatus(unittest.TestCase):
         self.assertEqual(self.status(counts=False, num_ctx=8192, num_thread=10).text, "Tune again")
         self.assertEqual(home.model_status(None, MEASURED, True).text, "Unknown")
 
+    def test_fastest_keeps_the_context(self):
+        best = {"num_ctx": 8192, "num_thread": 10}
+        for used in ({"num_ctx": 8192}, {"num_ctx": 8192, "num_thread": 4}, {"num_ctx": 8192, "num_gpu": 9}):
+            self.assertEqual(home.fastest(used, MEASURED, True), best)
+        for used in (best, {"num_ctx": 8192, "num_thread": 8}, {"num_ctx": 16384}, None):
+            self.assertIsNone(home.fastest(used, MEASURED, True))
+        self.assertIsNone(home.fastest({"num_ctx": 8192}, MEASURED, False))
+
     def test_in_use_leaves_out_what_ollama_decides(self):
         shown = {"parameters": "num_ctx 8192\nnum_gpu -1\nnum_thread 0\ntemperature 1"}
-        self.assertEqual(home.in_use(shown), {"num_ctx": 8192})
+        self.assertEqual(stored_settings(shown), {"num_ctx": 8192})
         shown = {"parameters": "num_thread 8", "serving_context_length": 4096}
-        self.assertEqual(home.in_use(shown), {"num_ctx": 4096, "num_thread": 8})
+        self.assertEqual(stored_settings(shown), {"num_ctx": 4096, "num_thread": 8})
 
 
 class Apps(unittest.TestCase):

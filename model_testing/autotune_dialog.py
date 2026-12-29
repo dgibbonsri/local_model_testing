@@ -99,7 +99,7 @@ class AutoTuneDialog(tk.Toplevel):
         about = ttk.Label(box, style="Muted.TLabel", justify="left", text=(
             "Does the ticked tests with real prompts, from top to bottom. Later tests build on the best earlier one. "
             "Fast models take a few minutes, big ones 10 or more; avoid other heavy work meanwhile. The best "
-            "result becomes the recommendation. Your own settings change only if you save."))
+            "result becomes the recommendation. The settings in use change only if you apply it."))
         ui.wrap(about, box)
         about.pack(anchor="w")
         self.options = TuneOptions(box, app, context or self.current.get("num_ctx") or 8192, model.context_length)
@@ -111,7 +111,7 @@ class AutoTuneDialog(tk.Toplevel):
                                     command=self.start)
         self.stop_btn = ttk.Button(bottom, text="Stop", style="Danger.TButton", state="disabled",
                                    command=self.stop)
-        self.save_btn = ttk.Button(bottom, text="Save selected settings", state="disabled",
+        self.save_btn = ttk.Button(bottom, text="Apply selected settings", state="disabled",
                                    command=self.save)
         for btn in (self.start_btn, self.stop_btn, self.save_btn):
             btn.pack(side="left", padx=(0, px(6)))
@@ -286,11 +286,13 @@ class AutoTuneDialog(tk.Toplevel):
 
     def save(self):
         if self.picked is not None:
-            self.app._store_tuning({self.model.name: self.picked},
-                                   f"Saved auto-tuned settings for {self.model.name}.")
-            self.current = dict(self.picked)
-            self.save_btn.configure(state="disabled")
-            self._say("Saved. Benchmarks now use these settings.", ui.OK)
+            self.app.apply_settings({self.model.name: self.picked}, self._applied)
+
+    def _applied(self, _names):
+        self.current = dict(self.app.tuning.get(self.model.name) or {})
+        if self.winfo_exists():
+            self._picked()
+            self._say("Applied. Every program now uses these settings. Undo is on the Home and Tuning pages.", ui.OK)
 
     def close(self):
         self.stop_event.set()  # a running test stops; the worker then frees the app

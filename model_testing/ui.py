@@ -236,7 +236,8 @@ TIPS = {
     "Sanity": "Replies that answered the prompt, out of all runs.",
     "Runs on": "Where the model is expected to run on this computer.",
     "Settings": "ctx = context size, gpu = layers on the GPU, threads = CPU threads. default = Ollama decides.",
-    "Your settings": "ctx = context size, gpu = layers on the GPU, threads = CPU threads. default = Ollama decides.",
+    "In use": "Stored in the model, for every program: ctx = context size, gpu = layers on the GPU, threads = CPU "
+              "threads. What is not listed, Ollama decides.",
     "Server settings": "Settings of the Ollama server during the run. They apply to every model.",
     "Based on": "Measured by auto-tune, or estimated from the model's size and this computer.",
     "Context used": "Estimated tokens this package adds to every request, before you type anything.",
