@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import http.client
 import json
 import re
@@ -103,6 +104,12 @@ def list_models(host: str = "http://localhost:11434", timeout: float = 30.0) -> 
     return models
 
 
+@functools.cache
+def _https():
+    """Made once, because it reads all certificates of the computer."""
+    return urllib.request.HTTPSHandler()
+
+
 def _opener(url: str, should_stop=None):
     """An opener for Ollama. It checks should_stop() while it waits for data, and then raises Cancelled.
 
@@ -136,7 +143,7 @@ def _opener(url: str, should_stop=None):
         def http_open(self, req):
             return self.do_open(Connection, req)
 
-    return urllib.request.build_opener(*([Handler] if should_stop else []), *direct(url))
+    return urllib.request.build_opener(*([Handler] if should_stop else []), _https(), *direct(url))
 
 
 def generate(host: str, model: str, prompt: str, timeout: float = 180.0,
