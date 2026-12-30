@@ -1,4 +1,5 @@
 """Ticks in lists, for doing something with several rows at once."""
+import gc
 import tkinter as tk
 import unittest
 
@@ -12,13 +13,18 @@ class ManyTest(unittest.TestCase):
         except tk.TclError as e:
             self.skipTest(str(e))
         self.root.withdraw()
-        self.addCleanup(self.root.destroy)
+        self.addCleanup(self.close)
         blank = tk.PhotoImage(master=self.root)
         self.root.tick_images, self.root.some_image = [blank, blank], blank
         self.calls = []
         self.table = ui.Table(self.root, [("name", "Name", 100, "w", True)], int, many=True,
                               on_select=lambda: self.calls.append(1))
         self.fill("abc")
+
+    def close(self):
+        self.root.destroy()
+        del self.root, self.table
+        gc.collect()  # now, because tkinter can't be cleaned up from a thread of a later test
 
     def fill(self, names):
         self.table.set_rows({"id": n, "sort": {}, "cells": {"name": n}} for n in names)

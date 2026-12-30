@@ -1,4 +1,5 @@
 """Parts of the window that must keep working when something goes wrong, tried without a window."""
+import gc
 import json
 import os
 import queue
@@ -91,6 +92,10 @@ class AppTest(unittest.TestCase):
             made.on_save.assert_not_called()
 
     def test_every_page_opens_and_explains_its_buttons(self):
+        self.addCleanup(gc.collect)  # now, because tkinter can't be cleaned up from a thread of a later test
+        self.open_every_page()
+
+    def open_every_page(self):
         with tempfile.TemporaryDirectory() as folder:
             paths = {name: os.path.join(folder, name) for name in (
                 "applied_path", "measured_path", "full_path", "thinking_path", "settings_path", "offline_dir")}
