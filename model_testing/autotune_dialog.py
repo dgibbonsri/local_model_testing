@@ -348,7 +348,7 @@ class AutoTuneDialog(tk.Toplevel):
         self.current = dict(self.app.tuning.get(self.model.name) or {})
         if self.winfo_exists():
             self._picked()
-            self._say("Applied. Every program now uses these settings. Undo is on the Home and Tuning pages.", ui.OK)
+            self._say("Applied. Every program now uses these settings. Undo is on the Home and Model Tuning pages.", ui.OK)
 
     def close(self):
         self.stop_event.set()  # a running test stops; the worker then frees the app

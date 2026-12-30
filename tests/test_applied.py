@@ -116,6 +116,26 @@ class Apply(PiCase):
         applied.undo(self.last())
         self.assertEqual(self.used()["num_ctx"], 24576)
 
+    def test_undo_that_fails_can_be_done_again(self):
+        pi.add_models(self.host, [TINY], {"tiny:1b": 24576})
+        self.apply({"num_ctx": 8192}, {"tiny:1b"})
+
+        def in_pi():
+            return pi.context_state(self.host, "tiny:1b")["contextWindow"]
+        good = self.read("models.json")
+        self.write("models.json", "{ // comment\n}")
+        with self.assertRaises(pi.PiError):
+            applied.undo(self.last())
+        self.assertEqual(self.used()["num_ctx"], 8192)
+        self.write("models.json", good)
+        self.ollama.break_create = True
+        with self.assertRaisesRegex(pi.PiError, "could not be put back"):
+            applied.undo(self.last())
+        self.assertEqual((self.used()["num_ctx"], in_pi()), (8192, 8192))
+        self.ollama.break_create = False
+        applied.undo(self.last())
+        self.assertEqual((self.used()["num_ctx"], in_pi()), (24576, 24576))
+
     def test_problem_in_ollama_changes_nothing(self):
         self.ollama.break_create = True
         before = copy.deepcopy(self.ollama.shown)

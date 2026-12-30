@@ -26,7 +26,7 @@ SETTINGS = [
     ("OLLAMA_CONTEXT_LENGTH",
      "Context for models that have none of their own.",
      "any",
-     "Matters little once each model has its own context, which Apply on “Per model” stores.",
+     "Matters little once each model has its own context, which Apply on the Model Tuning page stores.",
      "8192"),
     ("OLLAMA_NUM_PARALLEL",
      "Requests each model answers at the same time.",
@@ -81,40 +81,46 @@ def this_system() -> str:
     return next((name for name, scope in SERVICES.items() if _service_environment(scope) is not None), "linux")
 
 
+def _windows_environment(whole_computer: bool) -> dict[str, str]:
+    """The settings among Windows' environment variables, of this user or of the whole computer."""
+    import winreg
+    root, path = ((winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment")
+                  if whole_computer else (winreg.HKEY_CURRENT_USER, "Environment"))
+    env = {}
+    try:
+        with winreg.OpenKey(root, path) as key:
+            for name, *_ in SETTINGS:
+                try:
+                    env[name] = str(winreg.QueryValueEx(key, name)[0])
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return env
+
+
 def _ollama_environment(system: str) -> dict[str, str]:
     """Variables Ollama gets on this computer, as saved in the system's own settings.
 
-    This app's environment is only a fallback: it misses changes made since it started.
+    This app's environment counts only where there are none: it misses changes made since it started.
     """
-    names = [name for name, *_ in SETTINGS]
-    env = {name: os.environ[name] for name in names if os.environ.get(name)}
     if system in SERVICES:
         return _service_environment(SERVICES[system]) or {}
     if system == "windows":
-        import winreg
-        for root, path in (
-                (winreg.HKEY_LOCAL_MACHINE,
-                 r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
-                (winreg.HKEY_CURRENT_USER, "Environment")):  # the user's value wins
-            try:
-                with winreg.OpenKey(root, path) as key:
-                    for name in names:
-                        try:
-                            env[name] = str(winreg.QueryValueEx(key, name)[0])
-                        except OSError:
-                            pass
-            except OSError:
-                pass
-    elif system == "macos":
-        for name in names:
-            try:
+        return {**_windows_environment(True), **_windows_environment(False)}  # the user's value wins
+    names = [name for name, *_ in SETTINGS]
+    if system == "macos":
+        env = {}
+        try:
+            for name in names:
                 value = subprocess.run(["launchctl", "getenv", name], capture_output=True,
                                        text=True, timeout=5).stdout.strip()
-            except (OSError, subprocess.SubprocessError):
-                break
-            if value:
-                env[name] = value
-    return env
+                if value:
+                    env[name] = value
+            return env
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return {name: os.environ[name] for name in names if os.environ.get(name)}
 
 
 def command_note(system: str | None = None) -> str:
@@ -208,6 +214,8 @@ def restarts(system: str) -> bool:
 
 def own_value(name: str, system: str) -> str | None:
     """The value stored where this app stores it, which is not always the only place. None if there is none."""
+    if system == "windows":
+        return _windows_environment(False).get(name)
     if system not in SERVICES:
         return _ollama_environment(system).get(name)
     try:
@@ -218,10 +226,10 @@ def own_value(name: str, system: str) -> str | None:
     return found[1] if found else None
 
 
-def apply_settings(changes: dict[str, str | None], system: str) -> dict[str, str | None]:
+def apply_settings(changes: dict[str, str | None], system: str, keep=None) -> dict[str, str | None]:
     """Change server settings, None to remove this app's value. Returns what was stored before, to undo it.
 
-    Restarts Ollama where it is a service. Raises OllamaError, or ValueError for a value that can't be used.
+    keep(before) gets the same for the settings that did change, also if there is a problem afterwards. Restarts Ollama where it is a service. Raises OllamaError, or ValueError for a value that can't be used.
     """
     known = {name for name, *_ in SETTINGS}
     for name, value in changes.items():
@@ -240,6 +248,10 @@ def apply_settings(changes: dict[str, str | None], system: str) -> dict[str, str
             _change_variables(changes, before, system)
     except (OSError, subprocess.SubprocessError) as e:
         raise OllamaError(f"The settings could not be changed. {e}") from e
+    finally:
+        changed = {name: value for name, value in before.items() if own_value(name, system) != value}
+        if keep and changed:
+            keep(changed)
     after = _ollama_environment(system)
     wrong = [name for name, value in changes.items() if value is not None and after.get(name) != value]
     if wrong:

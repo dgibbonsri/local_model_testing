@@ -7,6 +7,7 @@ import json
 import re
 import socket
 import time
+import urllib.parse
 import urllib.request
 import urllib.error
 from dataclasses import dataclass, field
@@ -59,12 +60,18 @@ class GenerateResult:
         return None
 
 
+def direct(url: str) -> list:
+    """What urllib's build_opener needs to leave out a proxy, which can't reach servers on this computer."""
+    local = urllib.parse.urlsplit(url).hostname in ("localhost", "127.0.0.1", "::1", "0.0.0.0")
+    return [urllib.request.ProxyHandler({})] if local else []
+
+
 def _request_json(method: str, url: str, payload: dict | None = None, timeout: float = 180.0):
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     req = urllib.request.Request(url, data=data, method=method)
     req.add_header("Content-Type", "application/json")
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _opener(url).open(req, timeout=timeout) as resp:
             return resp.read().decode("utf-8", errors="replace"), resp.status
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", errors="replace") if e.fp else ""
@@ -96,8 +103,8 @@ def list_models(host: str = "http://localhost:11434", timeout: float = 30.0) -> 
     return models
 
 
-def _stoppable(should_stop):
-    """An opener that checks should_stop() while it waits for data, and then raises Cancelled.
+def _opener(url: str, should_stop=None):
+    """An opener for Ollama. It checks should_stop() while it waits for data, and then raises Cancelled.
 
     A model that loads or reads a long text sends nothing for minutes. Ollama stops when we hang up.
     """
@@ -129,7 +136,7 @@ def _stoppable(should_stop):
         def http_open(self, req):
             return self.do_open(Connection, req)
 
-    return urllib.request.build_opener(Handler) if should_stop else urllib.request.build_opener()
+    return urllib.request.build_opener(*([Handler] if should_stop else []), *direct(url))
 
 
 def generate(host: str, model: str, prompt: str, timeout: float = 180.0,
@@ -159,7 +166,7 @@ def generate(host: str, model: str, prompt: str, timeout: float = 180.0,
 
     t0 = time.perf_counter()
     try:
-        with _stoppable(should_stop).open(req, timeout=timeout) as resp:
+        with _opener(url, should_stop).open(req, timeout=timeout) as resp:
             for raw in resp:  # NDJSON stream
                 if should_stop and should_stop():
                     raise Cancelled()
@@ -336,7 +343,7 @@ def pull_model(host: str, name: str, on_progress=None, should_stop=None,
     layers: dict[str, tuple[int, int]] = {}
     status = ""
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _opener(host).open(req, timeout=timeout) as resp:
             for raw in resp:
                 if should_stop and should_stop():
                     raise Cancelled()

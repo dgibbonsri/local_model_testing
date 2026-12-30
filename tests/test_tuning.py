@@ -223,6 +223,15 @@ class AutoTune(unittest.TestCase):
         self.assertEqual([t["speed"] for t in result["trials"]], [10, 20])
         self.assertEqual(result["best"]["options"]["num_thread"], 8)
 
+    def test_earlier_results_that_need_more_than_what_failed_now_do_not_count(self):
+        def trial(speed, error=None, **options):
+            return {"options": options, "speed": speed, "gpu_percent": 100.0, "error": error, "why": "x"}
+        earlier = [trial(30, num_ctx=32768, num_gpu=99), trial(10, num_ctx=16384, num_gpu=20)]
+        failed = trial(None, "with a full context: out of memory", num_ctx=16384, num_gpu=99)
+        result = with_earlier({"trials": [failed]}, earlier, 16384)
+        self.assertEqual(result["best"]["options"]["num_gpu"], 20)
+        self.assertEqual(earlier[0]["speed"], 30)  # the saved results are not changed by this
+
     def test_settings_for_another_context(self):
         mine = {"num_ctx": 8192, "num_gpu": 99}
         self.assertEqual(options_for(8192, mine, None, HW), {**mine, "num_thread": None})

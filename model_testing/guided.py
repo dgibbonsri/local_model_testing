@@ -26,7 +26,7 @@ class Choice(NamedTuple):
 def _tokens(text: str) -> int:
     """The number in text such as "256K" or "1M"."""
     number = text.rstrip("KMk")
-    return int(float(number) * {"K": 1000, "M": 10**6}.get(text[-1:].upper(), 1)) if number else 0
+    return int(float(number) * {"K": 1024, "M": 1024**2}.get(text[-1:].upper(), 1)) if number else 0
 
 
 def choices(use: str, hw: tuning.Hardware, installed: list, context: int, hide_chinese: bool = False) -> list[Choice]:

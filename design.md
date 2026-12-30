@@ -38,7 +38,7 @@ a measurement is only kept if it helps to choose settings.
 - `model_testing/pi_context.py` — measures what Pi, packages and skills send before the chat, and derives the
   suggested context size and when Pi should summarize.
 - `model_testing/pi_places.py` — Pi's folders: finds and changes the environment variables that set them, in
-  the Windows registry or shell startup files. Also turns off Node.js's certificate check on Windows.
+  the Windows registry or shell startup files. Also lets Node.js trust Windows' certificates.
 - `model_testing/pi_offline.py` — saves Pi and packages with all their npm dependencies (from npm's
   own lock file), and installs them by serving the folder to npm on 127.0.0.1. Pi's installer and
   `pi install` do the installing, so the result equals an online install.
@@ -56,7 +56,9 @@ a measurement is only kept if it helps to choose settings.
   measured, the state of the needed programs, and the most useful thing to do next. `home_page.py` shows it.
 - `model_testing/guided.py` — guided setup: which models suit a use, which steps are needed, and doing them in order.
   `guided_dialog.py` is its window; the steps use the same functions as the other pages, so results are kept and can be undone.
-- `launcher.py`, `ui.py`, `models_page.py`, `pi_page.py`, `pi_dialogs.py`, `skills_page.py` and the other `*_dialog.py` files — desktop app.
+- `launcher.py` (with the Model Tuning page), `ui.py`, `models_page.py`, `programs_page.py`, `server_page.py`, `pi_page.py`, `pi_dialogs.py`, `skills_page.py` and the other `*_dialog.py` files — desktop app.
+- `model_testing/download_page.py` — what the Models and Programs pages share: working through downloads and installs in the background.
+- `model_testing/markdown.py` — reads the Markdown that `README.md` uses; `readme_page.py` shows it in the app.
 - `tests/` — unit tests with a fake Ollama server.
 - `model_testing/metrics.py` — how sizes, times and parameters are shown.
 - `model_testing/server_settings.py` — Ollama's own settings: reads, changes and undoes them, or gives the commands.

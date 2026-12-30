@@ -424,8 +424,7 @@ def _install_node(path: str) -> str:
     current = place_folder(path, pi.node_folder(), re.sub(r"\.(zip|tar\.gz)$", "", os.path.basename(path)))
     if os.name == "nt":
         pi_places.add_to_path([current, os.path.join(os.environ.get("APPDATA") or _home("AppData", "Roaming"), "npm")])
-        if pi_places.installing_skips_certificates():
-            pi_places.accept_any_certificate(True)
+        pi_places.trust_system_certificates()
         return "Open a new terminal to use it there."
     return link_commands(os.path.join(current, "bin"), ("node", "npm", "npx"))
 

@@ -18,6 +18,9 @@ from .pi import PiError
 AGENT, SESSIONS = "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"
 VARIABLES = (AGENT, SESSIONS)
 NO_CERTIFICATES = "NODE_TLS_REJECT_UNAUTHORIZED"
+SYSTEM_CERTIFICATES = "NODE_USE_SYSTEM_CA"  # for Node.js 22.19, 24.6 and newer; older ones ignore it
+ABOUT_CERTIFICATES = (f"It also sets your user variable {SYSTEM_CERTIFICATES} to 1, so Node.js programs trust the same certificates "
+                      "as Windows. Some company networks need that.")
 WINDOWS = os.name == "nt"
 VALUE = r"""(?P<value>'[^']*'|"[^"]*"|[^\s'";&|]*)[ \t]*(?:\#.*)?$"""
 _from_windows = set()  # variables that load() took from the registry
@@ -248,15 +251,21 @@ def accepts_any_certificate() -> bool:
 def accept_any_certificate(on: bool) -> None:
     """Whether Node.js accepts any certificate, for networks that replace them with their own.
 
-    Everything that runs on Node.js then stops noticing fake servers. "1" means the normal check. It is
-    saved instead of removing the variable, so that installing something later keeps the user's choice.
+    Everything that runs on Node.js then stops noticing fake servers. "1" means the normal check. Only the
+    user turns this on, where trust_system_certificates() is not enough.
     """
     save(NO_CERTIFICATES, "0" if on else "1")
 
 
-def installing_skips_certificates() -> bool:
-    """Installing Node.js or Pi on Windows turns the check off, unless the user already chose."""
-    return WINDOWS and not current(NO_CERTIFICATES)[0]
+def installing_sets_certificates() -> bool:
+    """Will trust_system_certificates() change something? Not if the user already chose."""
+    return WINDOWS and not current(SYSTEM_CERTIFICATES)[0]
+
+
+def trust_system_certificates() -> None:
+    """Let Node.js trust what Windows trusts, which includes the certificates a company adds. Fake ones are still refused."""
+    if installing_sets_certificates():
+        save(SYSTEM_CERTIFICATES, "1")
 
 
 def will_change() -> str:

@@ -20,6 +20,8 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 
+from .ollama_client import direct
+
 NPM = "https://registry.npmjs.org"
 PI_PACKAGE = "@earendil-works/pi-coding-agent"
 WEBSITE = "https://pi.dev"
@@ -55,6 +57,48 @@ class Package:
     def pinned(self) -> bool:
         """Is it held at one version, so that updating leaves it alone?"""
         return bool(self.npm_name) and "@" in self.source.removeprefix("npm:")[1:]
+
+
+def replace_folder(new: str, target: str) -> None:
+    """Move the folder `new` to `target`. What was there is deleted last, and put back if there is a problem."""
+    parent, name = os.path.split(target)
+    for old in glob.glob(os.path.join(glob.escape(parent), f".old-{glob.escape(name)}-*")):
+        shutil.rmtree(old, ignore_errors=True)  # was still in use the last time
+    if not os.path.lexists(target):
+        _move(new, target)
+        return
+    aside = tempfile.mkdtemp(dir=parent, prefix=f".was-{name}-")
+    old = os.path.join(aside, name)
+    try:
+        _move(target, old)
+        try:
+            _move(new, target)
+        except OSError:
+            try:
+                _move(old, target)
+            except OSError as e:
+                raise OSError(f"{target} could not be put back. It is in {old} now.") from e
+            raise
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.rmdir(aside)  # only if it is empty
+        raise
+    done = os.path.join(parent, ".old-" + os.path.basename(aside).removeprefix(".was-"))
+    with contextlib.suppress(OSError):
+        os.rename(aside, done)
+        aside = done
+    shutil.rmtree(aside, ignore_errors=True)
+
+
+def _move(source: str, target: str) -> None:
+    """Rename a folder. On Windows a virus scanner can hold on to new files for a moment."""
+    for wait in (0.1, 0.3, 0.6) if os.name == "nt" else ():
+        try:
+            os.rename(source, target)
+            return
+        except PermissionError:
+            time.sleep(wait)
+    os.rename(source, target)
 
 
 # ---- the program ----
@@ -558,7 +602,7 @@ def server_models(url: str, token: str) -> list[dict]:
     request = urllib.request.Request(url.rstrip("/") + "/models",
                                      headers={"Authorization": f"Bearer {token}"} if token else {})
     try:
-        with urllib.request.build_opener(_NoRedirect).open(request, timeout=15) as reply:
+        with urllib.request.build_opener(_NoRedirect, *direct(url)).open(request, timeout=15) as reply:
             listed = json.load(reply)["data"]
         found = []
         for m in listed:
@@ -636,6 +680,8 @@ def clean_source(text: str) -> str:
         return folder
     if not SOURCE.fullmatch(text):
         raise PiError("Type a package name, such as pi-subagents, a git address or the full path of a folder.")
+    if os.name == "nt" and "^" in text:  # cmd.exe, which starts Pi and npm, drops it
+        raise PiError("Windows can't pass on the ^ in a version. Leave the version out, or type an exact one such as @1.2.0.")
     return text
 
 

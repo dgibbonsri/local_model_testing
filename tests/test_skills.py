@@ -41,6 +41,10 @@ class SkillCase(PiCase):
         return mock.patch.object(skills, "_open", side_effect=lambda _url: contextlib.closing(
             io.BytesIO(data.getvalue())))
 
+    def read_text(self, name):
+        with open(os.path.join(self.dir, name), encoding="utf-8") as f:
+            return f.read()
+
     def names(self):
         return [s.name for s in skills.installed()]
 
@@ -108,6 +112,36 @@ class ChangingTests(SkillCase):
         self.assertEqual(os.listdir(skills.skills_dir()), ["pdf"])
         skills.remove(skill)
         self.assertEqual(self.names(), [])
+
+    def test_one_that_was_moved_does_not_stop_the_others(self):
+        with self.github({"gone/SKILL.md": text("gone"), "pdf/SKILL.md": text("pdf")}):
+            for name in ("gone", "pdf"):
+                skills.install(name, "a/b", "", *QUIET)
+        with self.github({"pdf/SKILL.md": text("pdf", "New")}), self.assertRaisesRegex(
+                PiError, "Updated pdf. gone was not found"):
+            skills.update(skills.installed(), *QUIET)
+        self.assertEqual({s.name: s.about for s in skills.installed()}, {"gone": "x", "pdf": "New"})
+
+    def test_failed_update_keeps_the_old_one(self):
+        with self.github({"pdf/SKILL.md": text("pdf")}):
+            skills.install("pdf", "a/b", "", *QUIET)
+        self.write("skills/pdf/mine.md", "keep")
+        rename = os.rename
+
+        def locked(source, target):
+            if os.path.basename(source) == "new":
+                raise PermissionError(13, "in use")
+            rename(source, target)
+        with (self.github({"pdf/SKILL.md": text("pdf", "New")}), mock.patch("os.rename", locked),
+              mock.patch("time.sleep"), self.assertRaisesRegex(PiError, "in use")):
+            skills.update(skills.installed(), *QUIET)
+        self.assertEqual(os.listdir(skills.skills_dir()), ["pdf"])
+        self.assertEqual(self.read_text("skills/pdf/mine.md"), "keep")
+
+    def test_links_to_another_drive_are_left_out(self):
+        folder = self.skill("skills/pdf")
+        with mock.patch("os.path.commonpath", side_effect=ValueError("Paths don't have the same drive")):
+            self.assertEqual(skills._files(folder), [])
 
     @unittest.skipIf(os.name == "nt", "links need special rights on Windows")
     def test_links(self):

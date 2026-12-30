@@ -328,7 +328,8 @@ def save_pi(folder: str, computer: str, on_line, stopped) -> str:
             extras.append((f"{GITHUB}/{repo}/releases/download/{prefix}{number}/{name}", name, None, True))
         script = "install.ps1" if system == "win32" else "install.sh"
         text = _get(INSTALLERS[script])
-        script_name = f"{version}-{script}"
+        # The checksum is in the name, so that a changed script doesn't replace the one of an earlier copy.
+        script_name = f"{version}-{hashlib.sha256(text).hexdigest()[:12]}-{script}"
         with open(_file(folder, script_name), "wb") as f:
             f.write(text)
         jobs = _jobs(data["packages"])
@@ -597,9 +598,10 @@ def place_folder(archive: str, base: str, inside: str, name: str = "") -> str:
     with tempfile.TemporaryDirectory(dir=base) as work:
         _unpack(archive, work)
         if os.name == "nt":
-            if os.path.isdir(current):
-                shutil.rmtree(current)
-            os.replace(os.path.join(work, inside), current)
+            try:
+                pi.replace_folder(os.path.join(work, inside), current)
+            except PermissionError as e:
+                raise PiError(f"{current} is in use. Close Pi and other programs that run on it, then try again.") from e
             return current
         target = os.path.join(base, name)
         if not os.path.isdir(target):
@@ -678,8 +680,7 @@ def install(item: Saved, folder: str, on_line, stopped) -> str:
 
 
 def _install_pi(data, folder, env, library, on_line, stopped) -> str:
-    if pi_places.installing_skips_certificates():
-        pi_places.accept_any_certificate(True)
+    pi_places.trust_system_certificates()
     if not _node_is_ready():
         on_line("Installing Node.js…")
         _install_node(folder, data["node"])

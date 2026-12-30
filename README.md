@@ -6,7 +6,7 @@ computers without internet. It manages the Pi coding agent too.
 ## Requirements
 - Python 3.10+ with tkinter (nothing else). Without it, the launch scripts install the copy in the
   download folder, if there is one (see [Offline computers](#offline-computers))
-- Ollama (default `http://localhost:11434`). The app can install it: **Models** > "Programs"
+- Ollama (default `http://localhost:11434`). The app can install it, on the **Programs** page
 
 ## Quick start
 
@@ -25,23 +25,28 @@ To start the app, double-click `launch.bat` on Windows or run
   model it shows the context, CPU threads and GPU layers that programs really get from Ollama, and whether auto-tune
   found those to be the fastest. **Apply fastest** uses the best ones measured for the same context. The line at the top names the most useful thing to do next. Free memory and
   loaded models are looked up every 10 seconds while you use the page.
-- **Tuning** - says how many models are tuned and which are not; settings per model with recommendations, and
-  Ollama's server settings (see [Tuning](#tuning)). **Test full context** and **Find max context** show how much context
+- **Model Tuning** - says how many models are tuned and which are not; settings per model with recommendations
+  (see [Model Tuning](#model-tuning)). **Test full context** and **Find max context** show how much context
   really works. Auto-tune shows the tests it
   plans for a model, usually about 10, and offers to save the fastest settings. Its result also becomes the
   recommendation for that model.
 - **Models** - models recommended for this computer's GPU and memory, with the speed to
-  expect; install or remove models; install or update Ollama, Python and Node.js; and save copies for computers without internet (see
+  expect; install or remove models; and save copies for computers without internet (see
   [Offline computers](#offline-computers)).
   Every list of models shows what each is **Good for** (from the app's own list of 50, where copies count as the
   model they were made from; "—" for others) and what it **Can do** besides text: tools, images, audio, thinking.
 - **Pi** - manage the [Pi coding agent](https://pi.dev) on this computer (see [Pi](#pi)).
+- **Programs** - install or update Ollama, Python, Node.js and Pi, and save their installers for other computers (see
+  [Installing](#installing-ollama-python-nodejs-and-pi)).
+- **Server settings** - Ollama's own settings, which apply to every model, where Pi keeps its files, and Node.js'
+  certificate check (see [Server settings](#server-settings)).
+- **Read me** - this text.
 
 Shortcuts: F11 makes the window fill the screen, also for the big test windows. F5 refreshes the model list, Space ticks a model. The checkbox in the heading of a list ticks or unticks all its rows.
 Rest the pointer on a button, field or heading to see what it does, or on text that is cut off in a list to read all of it.
 
-## Tuning
-The app's **Tuning** page sets context size (`num_ctx`), GPU layers (`num_gpu`) and
+## Model Tuning
+The app's **Model Tuning** page sets context size (`num_ctx`), GPU layers (`num_gpu`) and
 CPU threads (`num_thread`) per model, recommends values for this computer, and
 gives the reason. "Save as Ollama model" leaves the model alone and creates a copy with the settings built in.
 
@@ -49,7 +54,7 @@ gives the reason. "Save as Ollama model" leaves the model alone and creates a co
 the model. What the app shows as "In use" is always what Ollama has. With several models, or a context that leaves Pi
 little room, a window first shows what would change; models that would get too small for Pi start unticked.
 
-**Undo**, on the Tuning and Home pages, puts back what a model and Pi had before the last change, step by step. It isn't
+**Undo**, on the Model Tuning and Home pages, puts back what a model and Pi had before the last change, step by step. It isn't
 offered once something else has changed the model, or it was installed again. Changes are kept in `applied.json` (not
 committed). Ollama can't forget a stored context, so a model that had none keeps the size it got from Ollama's default.
 Earlier versions also had benchmarks, saved in the `results/` folder, and kept settings for those in `tuning.json`. Neither is used any more.
@@ -62,7 +67,7 @@ recommended value is what it is. Every reason says how sure it is:
 
 A warning appears if the context in use was never timed, because a smaller recommended context is then no advice to
 change it, or if your Pi needs more. **Why these settings?** (**Why?** on Home) shows all of it for one model, with every test
-auto-tune did and whether the model passed with a full context. The reasons on "Server settings" are advice from Ollama's documentation.
+auto-tune did and whether the model passed with a full context. 
 
 **Used for** says what you do with a model, and decides which settings are best for it:
 
@@ -84,15 +89,11 @@ needs, the recommendation keeps the needed context, builds on what was best befo
 author's laptop gemma4:26b wrote code at 17 tok/s with 3 of them, 10 without and 10 with 6. Auto-tune tries 2, 3, 4 and none. The field
 only shows for models that can do this.
 
-**Thinking** before the answer can't be stored in a model: each program asks for it. For models that let you choose, the Tuning page shows
+**Thinking** before the answer can't be stored in a model: each program asks for it. For models that let you choose, the Model Tuning page shows
 the levels, which one suits the use, and sets the level Pi starts that model with. Choosing Off there also makes Pi tell Ollama so
 (`thinkingLevelMap` in Pi's `models.json`); without that, Pi sends nothing and Ollama lets the model think anyway. **Compare
 thinking…** asks 12 questions with each level and shows the right answers and the time per answer. Results are kept in
 `thinking.json` (not committed).
-
-**Server settings** apply to every model. Apply stores a value and restarts Ollama where it runs as a service, asking for your
-password if it is one of the whole system. On Windows and macOS, quit Ollama and open it again. Undo puts back the value from before, and
-"Use Ollama's default" removes the one this app stored. Where the app can't do this, it shows a command to copy instead.
 
 Recommendations start as estimates from model size, GPU memory, RAM, CPU cores and
 earlier out-of-memory errors. After an auto-tune, its best result becomes the
@@ -125,14 +126,39 @@ stored in the models stay, but recommendations are estimates again until the nex
 then asks for facts hidden at the beginning, middle and end. The speed tests of auto-tune use short texts, so they don't show
 this. Test the settings in use, or any size. The result says whether it ran out of memory,
 missed facts, was slow to read, or left hardly any memory free. "Passed" means it worked at that moment: with more programs
-open there is less memory. Results are kept in `fullcontext.json` (not committed) and shown on the Tuning page.
+open there is less memory. Results are kept in `fullcontext.json` (not committed) and shown on the Model Tuning page.
 
 **Find max context…** does the same test for one model with a range of context sizes, smallest first, and says which is the
-largest that passed. It skips larger sizes once one fails. Both tests are on the **Tuning** page and share
+largest that passed. It skips larger sizes once one fails. Both tests are on the **Model Tuning** page and share
 their saved results, so sizes tested earlier are listed again.
 
 How much context? The smallest that fits your work, with some room to spare. More takes memory, can push part of the
 model off the GPU, and does not make answers better by itself.
+
+### By hand
+"Save as Ollama model" makes a copy that shares the original's weights, so it takes almost no disk space. To do the same yourself, put
+these lines in a file called `Modelfile`:
+```
+FROM qwen3.5:4b
+PARAMETER num_ctx 16384
+PARAMETER num_gpu 99
+```
+Then run `ollama create qwen3.5:4b-tuned -f Modelfile`, or `ollama rm qwen3.5:4b-tuned` to undo it. For one chat, type
+`/set parameter num_ctx 16384` inside `ollama run`.
+
+## Server settings
+**Ollama's settings** apply to every model. Apply stores a value and restarts Ollama where it runs as a service, asking for your
+password if it is one of the whole system. On Windows and macOS, quit Ollama and open it again. Undo puts back the value from before, and
+"Use Ollama's default" removes the one this app stored. Where the app can't do this, it shows a command to copy instead. The suggestions are advice from Ollama's documentation, not measured here.
+
+**Pi's folders**: where Pi keeps its settings and its chats, and a button to change that (see [Pi's folders](#pis-folders)).
+
+**Certificates** (Windows only): the checkbox sets your user variable `NODE_TLS_REJECT_UNAUTHORIZED` to `0`, for
+networks that replace certificates with their own. It also works for a Node.js you installed yourself. All
+Node.js programs, including Pi and npm, then accept any certificate, so a fake server is not noticed.
+Unticking it sets `1`, the normal check. The app never ticks it by itself, and you should rarely need it: installing Node.js on the
+Programs page, or Pi from the download folder, sets `NODE_USE_SYSTEM_CA` to `1`, unless it already has a value. Node.js (22.19, 24.6 or
+newer) then also trusts the certificates that Windows trusts, which normally include those of a company network, and still refuses fake ones.
 
 ## Offline computers
 To use a model on a computer without internet:
@@ -141,13 +167,14 @@ To use a model on a computer without internet:
    default folder is `offline_models/` in this project; "Change folder…" on the
    "Downloaded" tab picks another, such as a USB drive. Ollama isn't needed here.
    To get several, tick them: **Download** and **Install** then do all of them, one after another.
-2. For a new computer, open **Models** > "Programs", choose its type and press **Download all**: Ollama,
+2. For a new computer, open **Programs**, choose its type and press **Download all**: Ollama,
    Python, Node.js and Pi, 1.9 to 2.9 GB for Linux and Windows.
 3. Copy this app and the whole download folder to the other computer, side by side.
 4. There, start the app with `launch.bat` or `launch.sh`. If there is no Python, it installs the copy from
    the folder for your account.
-5. Open **Models** > "Downloaded" and choose the folder. Under "Programs", press **Install downloaded**
-   for Ollama (and Pi, which brings its own Node.js), then do the same for each model under "Downloaded".
+5. Open **Models** > "Downloaded" and choose the folder. On the **Programs** page, press
+   **Install downloaded** for Ollama (and Pi, which brings its own Node.js), then do the same for each model under
+   **Models** > "Downloaded".
 
 **Delete…** removes a copy from the folder. Files that another saved model also uses are kept,
 and models installed in Ollama are not touched.
@@ -165,7 +192,7 @@ to choose what to download for another computer. "Hide Chinese models" also hide
 one, such as Bonsai 2 (USA, made from Qwen). These show both countries.
 
 ## Installing Ollama, Python, Node.js and Pi
-**Models** > "Programs" shows the installed and newest version of each. **Install** or **Update** downloads
+The **Programs** page shows the installed and newest version of each. **Install** or **Update** downloads
 it into the download folder, checks it and installs it. Everything goes in your own account, so no
 admin rights are needed:
 
@@ -182,16 +209,11 @@ admin rights are needed:
 - On Linux and Mac, commands are linked in `~/.local/bin`, but never in place of ones you already have.
   Python comes from [python-build-standalone](https://github.com/astral-sh/python-build-standalone), because
   python.org has no version for these systems that installs without admin rights.
-- On Windows, the checkbox below the list sets your user variable `NODE_TLS_REJECT_UNAUTHORIZED` to `0`, for
-  networks that replace certificates with their own. It also works for a Node.js you installed yourself. All
-  Node.js programs, including Pi and npm, then accept any certificate, so a fake server is not noticed.
-  Unticking it sets `1`, the normal check. Installing Node.js here, or Pi from the download folder, ticks it
-  unless the variable already has a value.
 - On Linux, Ollama needs `zstd` or Python 3.14 to unpack, and runs while you are logged in. GPU drivers
   are not installed.
 
 ## Several at once
-The lists on the **Models** and **Pi** pages have checkboxes; the one in the heading ticks all or none. While rows are
+The lists on the **Models**, **Programs** and **Pi** pages have checkboxes; the one in the heading ticks all or none. While rows are
 ticked, the buttons show how many they are for, such as **Install 3**, and leave out ones they can't be used on.
 Without ticks, they are for the selected row. If one fails, the others still go on, and the ticks stay so you can try again.
 
@@ -216,7 +238,7 @@ opens Pi's list of servers and models.
 - **Update Pi** appears when there is a newer version. The page asks npm for the newest versions of Pi and your
   packages once each time the app runs; "Check for updates" asks again. If Pi is missing, the page
   offers **Install Pi**, which uses the downloaded copy or else downloads one, and
-  **Download**. Both are also under **Models** > "Programs", for any kind of computer.
+  **Download**. Both are also on the **Programs** page, for any kind of computer.
 - **Downloaded** - download Pi, packages and skills for a computer without internet, and install them there.
   It is the same folder as for Ollama models, so there is one folder to copy:
   1. With internet: choose the other computer's type under "For", then **Download Pi**,
@@ -232,7 +254,7 @@ opens Pi's list of servers and models.
 
 ### Pi's folders
 If `PI_CODING_AGENT_DIR` (settings) or `PI_CODING_AGENT_SESSION_DIR` (chats) moves Pi's files, the app
-follows. "Change Pi's folders…" at the top of the page shows where each one is set and changes it: on Windows in your user
+follows. "Change Pi's folders…" on the **Server settings** page shows where each one is set and changes it: on Windows in your user
 environment variables, elsewhere in your shell's startup file (such as `~/.bashrc`). It offers to copy
 your settings to a new, empty folder and leaves the originals. Pi itself stays where it is installed.
 Open a new terminal afterwards. A folder given only with `pi --agent-dir` can't be detected.
@@ -255,7 +277,7 @@ for the chat, or else the smallest common size that does. Saving changes three t
 - The Ollama model, unless you untick the box: the same size, because Ollama silently drops what doesn't fit, plus
   the best known CPU threads and GPU layers, because Pi can't pass those on. GPU layers are left to Ollama when the
   context is bigger than what they were tuned for. This applies to every program that uses the model, until it is
-  updated or reinstalled. Undo on the Home and Tuning pages takes back both this and the change in Pi.
+  updated or reinstalled. Undo on the Home and Model Tuning pages takes back both this and the change in Pi.
 - Pi's `settings.json` (`compaction.modelOverrides`): when to summarize a chat. Pi's default is when fewer than 16,384
   tokens are free, which with a small context would be all the time.
 

@@ -105,7 +105,7 @@ class HomePage(ttk.Frame):
         row.pack(side="bottom", fill="x", pady=(px(6), 0))
         self.tune_btn = ttk.Button(row, text="Auto-tune…", command=self.tune)
         self.context_btn = ttk.Button(row, text="Change context…", command=lambda: self.go_pi("models", self.table.selected()))
-        self.tuning_btn = ttk.Button(row, text="Tuning settings", command=self.go_tuning)
+        self.tuning_btn = ttk.Button(row, text="Model Tuning", command=self.go_tuning)
         self.apply_btn = ttk.Button(row, text="Apply fastest", style="Accent.TButton", command=self.apply)
         self.undo_btn = ttk.Button(row, text="Undo", command=lambda: app.undo_settings([self.table.selected()]))
         self.why_btn = ttk.Button(row, text="Why?", command=lambda: app.explain_settings(self.table.selected()))
@@ -132,7 +132,7 @@ class HomePage(ttk.Frame):
 
     def opened(self):
         """The page came to the front."""
-        self.app.load_server_settings()  # may have been changed with a copied command
+        self.app.server_page.load()  # may have been changed with a copied command
         self.look()
         self.draw()
 
@@ -179,12 +179,12 @@ class HomePage(ttk.Frame):
         app = self.app
         local = tuning.is_local(app.host)
         self._draw_computer()
-        newest = {key: release.version for key, release in app.models_page.releases.items()}
+        newest = {key: release.version for key, release in app.programs_page.releases.items()}
         if app.pi_page.latest.get(pi.PI_PACKAGE):
             newest["pi"] = app.pi_page.latest[pi.PI_PACKAGE]
-        found = home.apps(app.models_page.installed, newest)
+        found = home.apps(app.programs_page.installed, newest)
         self._draw_apps(found)
-        self.check_btn.configure(state="disabled" if app.models_page.looking else "normal")
+        self.check_btn.configure(state="disabled" if app.programs_page.looking else "normal")
         self._draw_ollama(local)
         self._draw_pi()
         warned = sum(s.tag in ("warn", "error") for s in self.status.values())
@@ -236,7 +236,7 @@ class HomePage(ttk.Frame):
             about += [f"{len(models)} model{'' if len(models) == 1 else 's'}",
                       f"{len(names)} in memory" if names else "none in memory"]
         self.server.configure(text="●  " + " · ".join(about), foreground=color)
-        self.settings.configure(text=home.server_line(app.settings_items) if local
+        self.settings.configure(text=home.server_line(app.server_page.items) if local
                                 else "Ollama runs on another computer, so its settings can't be shown.")
         self.status, rows = {}, []
         for m in models:
@@ -319,13 +319,13 @@ class HomePage(ttk.Frame):
         elif kind == "add":
             self.app.open_setup()
         elif kind == "programs":
-            self.go_models("programs")
+            self.app.show_page("programs")
         elif kind == "show":
             self.table.select(next((n for n, s in self.status.items() if s.tag in ("warn", "error")), ""))
             self.table.tree.focus_set()
 
     def check_updates(self):
-        self.app.models_page.look_for_programs()
+        self.app.programs_page.look_for_programs()
         self.draw()
         self.app.notify("Looking for newer versions…")
 
@@ -335,14 +335,8 @@ class HomePage(ttk.Frame):
         elif key == "pi" and self.app.pi_page.version:
             self.app.show_page("pi")
         else:
-            self.go_models("programs", key)
-
-    def go_models(self, view, row=None):
-        page = self.app.models_page
-        page.show(view)
-        if row:
-            page.tables[view].select(row)
-        self.app.show_page("models")
+            self.app.show_page("programs")
+            self.app.programs_page.table.select(key)
 
     def go_pi(self, view, row=None):
         page = self.app.pi_page
@@ -352,13 +346,11 @@ class HomePage(ttk.Frame):
         self.app.show_page("pi")
 
     def go_server(self):
-        self.app.show_page("tuning")
-        self.app.show_tuning("server")
+        self.app.show_page("server")
 
     def go_tuning(self):
         self.app.tuning_table.select(self.table.selected() or "")
         self.app.show_page("tuning")
-        self.app.show_tuning("models")
 
     def apply(self):
         """Use the fastest measured settings for the context the selected model has."""

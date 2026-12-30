@@ -18,8 +18,7 @@ TABS = {"Models": (("models", "Ollama"), ("servers", "Other servers")),
         "Packages": (("packages", "Installed"), ("find", "Find new")),
         "Skills": (("skills", "Installed"), ("find_skills", "Find new")),
         "Downloaded": (("folder", ""),)}
-CERTIFICATES = ("\n\nInstalling Pi also sets your user variable NODE_TLS_REJECT_UNAUTHORIZED to 0, so Node.js "
-                "programs stop checking certificates.")
+CERTIFICATES = f"\n\n{pi_places.ABOUT_CERTIFICATES}"
 
 
 class PiPage(SkillLists, ttk.Frame):
@@ -76,9 +75,6 @@ class PiPage(SkillLists, ttk.Frame):
             side="left", padx=(px(8), 0))
         self.file_btn = ttk.Button(place, text="Open models.json", style="Link.TButton", command=self.open_models_file)
         self.file_btn.pack(side="left")
-        self.folders_btn = ttk.Button(place, text="Change Pi's folders…", style="Link.TButton",
-                                      command=self.change_folders)
-        self.folders_btn.pack(side="left")
         self.top_buttons = [
             ttk.Button(row, text="Install Pi", style="Accent.TButton", command=self.install_pi),
             ttk.Button(row, text="Download", command=self.save_pi),
@@ -328,7 +324,7 @@ class PiPage(SkillLists, ttk.Frame):
 
     def _server_context(self):
         """Context size Ollama gives a model unless it says otherwise, or None if not known."""
-        value = (self.app.settings_items.get("OLLAMA_CONTEXT_LENGTH") or {}).get("value")
+        value = (self.app.server_page.items.get("OLLAMA_CONTEXT_LENGTH") or {}).get("value")
         return int(value) if tuning.is_local(self.app.host) and str(value or "").isdigit() else None
 
     def _speed_in_pi(self, name, entry) -> float | None:
@@ -544,7 +540,6 @@ class PiPage(SkillLists, ttk.Frame):
         offer(self.update_btn, pi.is_newer(self.latest.get(pi.PI_PACKAGE, ""), self.version or ""), idle)
         offer(self.stop_btn, self.working)
         self.check_btn.configure(state="normal" if there and idle else "disabled")
-        self.folders_btn.configure(state="normal" if idle else "disabled")
         gap = self.app.px(5)
         ui.show_buttons(self.top_buttons, offered, side="left", padx=(0, gap))
         for buttons in self.offers.values():
@@ -633,6 +628,8 @@ class PiPage(SkillLists, ttk.Frame):
     def _measured(self, usage=None, problem=None):
         if problem is not None:
             self.measuring, self.usage, self.usage_problem = False, usage, problem
+            if not usage:
+                self.measured_for = None  # try again next time
             self._draw()
             self.app.needs_changed()
         waiting, self.after_measuring = self.after_measuring, []
@@ -799,7 +796,10 @@ class PiPage(SkillLists, ttk.Frame):
     # ---- where Pi keeps its files ----
 
     def change_folders(self):
-        FoldersDialog(self.app, self._save_folders)
+        if self.working:
+            self.app.notify("Wait for the Pi page to finish.", "warn")
+        else:
+            FoldersDialog(self.app, self._save_folders)
 
     def _save_folders(self, values):
         """Returns whether the window can close."""
@@ -832,8 +832,11 @@ class PiPage(SkillLists, ttk.Frame):
                 pi_places.copy_settings(old, new)
             for name, value in changed.items():
                 pi_places.save(name, value)
-        self._work("Changing Pi's folders…", job, lambda _result: (
-            f"Pi's settings are in {pi.agent_dir()}. Restart Pi in a new terminal to use the change."))
+
+        def done(_result):
+            self.app.server_page.draw_places()
+            return f"Pi's settings are in {pi.agent_dir()}. Restart Pi in a new terminal to use the change."
+        self._work("Changing Pi's folders…", job, done, "Pi's folders")
         return True
 
     # ---- Pi and its packages ----
@@ -843,7 +846,7 @@ class PiPage(SkillLists, ttk.Frame):
         folder, computer = self.folder, pi_offline.this_computer()
         copy = pi_offline.saved_pi(folder, computer)
         there = copy and copy.complete
-        note = CERTIFICATES if pi_places.installing_skips_certificates() else ""
+        note = CERTIFICATES if pi_places.installing_sets_certificates() else ""
         if not messagebox.askyesno("Install Pi", (
                 f"Install Pi {copy.version} from {folder}? No internet is needed." if there else
                 f"Download the newest Pi to {folder} and install it? The download stays there until you delete it.")
@@ -885,8 +888,8 @@ class PiPage(SkillLists, ttk.Frame):
         if app.running:
             app.notify("Wait for the test to finish: this would slow it down.", "warn")
             return
-        if app.models_page.pulling:
-            app.notify("Wait for the Models page to finish.", "warn")
+        if app.downloading():
+            app.notify("Wait for the download to finish, or stop it.", "warn")
             return
         self.stop_event.clear()
         self.working = True
@@ -908,9 +911,16 @@ class PiPage(SkillLists, ttk.Frame):
                 error = str(e)
                 app.call(lambda: self._finished(lambda: error, "error"))
                 if title:
-                    app.call(lambda: messagebox.showerror(title, error, parent=app.focus_get() or app))
+                    app.call(lambda: messagebox.showerror(title, error, parent=self._window()))
         self.worker = threading.Thread(target=work, daemon=True)
         self.worker.start()
+
+    def _window(self):
+        """The window in use, to show a message on."""
+        try:
+            return self.app.focus_get() or self.app
+        except KeyError:  # tkinter doesn't know the open list of a combobox
+            return self.app
 
     def _finished(self, message, kind):
         self.working, self.worker = False, None
@@ -1030,7 +1040,7 @@ class PiPage(SkillLists, ttk.Frame):
     # ---- the offline folder ----
 
     def choose_folder(self):
-        if self.app.models_page.pulling:
+        if self.app.downloading():
             self.app.notify("Wait for the model download to finish.", "warn")
             return
         self.app.models_page.choose_folder()
@@ -1081,7 +1091,7 @@ class PiPage(SkillLists, ttk.Frame):
         def is_pi(item):
             return isinstance(item, pi_offline.Saved) and item.is_pi
         names = ", ".join("Pi" if is_pi(s) else s.name for s in items)
-        note = CERTIFICATES if any(map(is_pi, items)) and pi_places.installing_skips_certificates() else ""
+        note = CERTIFICATES if any(map(is_pi, items)) and pi_places.installing_sets_certificates() else ""
         if not messagebox.askyesno(
                 "Install downloaded", f"Install {names} from {folder}?\n\nThis runs programs from that "
                 f"folder with full access to your computer. Only use a folder you trust.{note}", icon="warning",

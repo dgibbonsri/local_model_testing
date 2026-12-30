@@ -288,6 +288,12 @@ class PackageTests(PiCase):
             with self.assertRaises(pi.PiError, msg=bad):
                 pi.clean_source(bad)
 
+    def test_version_ranges_that_windows_would_change(self):
+        with mock.patch("os.name", "nt"), self.assertRaisesRegex(pi.PiError, "exact one"):
+            pi.clean_source("npm:tool@^1.2.0")
+        with mock.patch("os.name", "posix"):
+            self.assertEqual(pi.clean_source("npm:tool@^1.2.0"), "npm:tool@^1.2.0")
+
     def test_versions(self):
         self.assertTrue(pi.is_newer("1.10.0", "1.9.9"))
         self.assertTrue(pi.is_newer("1.0.0", "1.0.0-beta.1"))

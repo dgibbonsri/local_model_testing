@@ -8,7 +8,7 @@ if not defined PY call :install
 if not defined PY (
     echo ERROR: Python 3.10 or newer with tkinter was not found.
     echo Install it from https://www.python.org/downloads/ - "Install Now" needs no admin rights.
-    echo Without internet: on a computer where this app works, open Models ^> Programs, download
+    echo Without internet: on a computer where this app works, open Programs, download
     echo Python for Windows, and copy the offline folder next to this app.
     pause
     exit /b 1

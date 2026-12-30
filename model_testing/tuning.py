@@ -36,32 +36,6 @@ OPTIONS = [
 CONTEXTS = (4096, 8192, 12288, 16384, 24576, 32768, 49152, 65536, 98304, 131072, 262144)
 _LIMITS = {key: (label, lo, hi) for key, label, lo, hi, _ in OPTIONS}
 
-HOW_TO = """\
-IN THIS APP
-On "Per model", pick a model, type values (blank = Ollama decides, not 0) and click Apply, or click
-"Apply recommended". The settings are stored in the model itself, so every program uses them. If Pi
-has the model, Pi gets the same context. "Undo" puts back what was there before.
-The reason for each value is next to its field; "Why these settings?" also shows the tests behind it.
-Recommendations start as estimates from your hardware. "Auto-tune" finds the fastest
-settings by trying them, and its result then becomes the recommendation.
-
-AS A SEPARATE MODEL
-"Save as Ollama model" creates a copy with the settings built in, usable from any program.
-It shares the original's weights, so it takes almost no disk space. By hand:
-    Put these lines in a file called Modelfile:
-        FROM qwen3.5:4b
-        PARAMETER num_ctx 16384
-        PARAMETER num_gpu 99
-    Then run:  ollama create qwen3.5:4b-tuned -f Modelfile
-    To undo:   ollama rm qwen3.5:4b-tuned
-
-FOR ONE CHAT
-Inside `ollama run`, type:  /set parameter num_ctx 16384
-
-EVERY MODEL (server-wide)
-Open "Server settings" above, type the value you want and click Apply. "Undo" puts back the old one.
-"""
-
 
 @dataclass
 class Hardware:
@@ -612,9 +586,16 @@ def best_of(trials: list[dict], context: int, current: dict | None = None, use: 
 
 def with_earlier(result: dict, earlier: list[dict], context: int, current: dict | None = None,
                  use: str | None = None) -> dict:
-    """Add tests from an earlier auto-tune that were not done again, and choose the best of all."""
+    """Add tests from an earlier auto-tune that were not done again, and choose the best of all.
+
+    Earlier ones that need at least as much memory as settings that ran out of it now don't count any more.
+    """
     done = {_key(t["options"]) for t in result["trials"]}
-    trials = result["trials"] + [t for t in earlier if _key(t["options"]) not in done]
+    added = [dict(t) for t in earlier if _key(t["options"]) not in done]
+    for t in result["trials"]:
+        if t.get("error"):
+            _reject(added, t["options"], t["error"])
+    trials = result["trials"] + added
     return {**result, "trials": trials, "best": best_of(trials, context, current, use)}
 
 
@@ -626,14 +607,14 @@ def _reading_speed(host: str, name: str, options: dict, timeout: float, should_s
 
 
 def _reject(trials: list[dict], options: dict, error: str) -> None:
-    """These settings failed with a full context, so tests that need at least as much memory don't count either."""
+    """These settings failed, so tests that need at least as much memory don't count either."""
     size, layers = options.get("num_ctx", 0), options.get("num_gpu")
     for t in trials:
         other = t["options"].get("num_gpu")
         as_big = t["options"].get("num_ctx", 0) >= size and (
             other is None if layers is None else other is not None and other >= layers)
         if t["options"] == options or "memory" in error.lower() and as_big:
-            t.update(speed=None, error=f"with a full context: {error}")
+            t.update(speed=None, error=error)
 
 
 def autotune(host: str, model: ModelInfo, hw: Hardware, context: int, current: dict | None = None,
@@ -729,7 +710,7 @@ def autotune(host: str, model: ModelInfo, hw: Hardware, context: int, current: d
                                  "error": error, "status": text, "tag": tag})
         if error:
             rejected.append(options)
-            _reject(list(trials.values()), options, error)
+            _reject(list(trials.values()), options, f"with a full context: {error}")
 
     def start() -> dict | None:
         """What the next group builds on: the fastest so far with the context the user asked for."""

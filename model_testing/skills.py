@@ -102,10 +102,18 @@ def _find(root: str, depth: int = 5) -> list[str]:
     if os.path.isfile(os.path.join(root, "SKILL.md")):
         return [root]
     try:
-        inside = sorted(e.path for e in os.scandir(root) if e.is_dir() and e.name not in SKIP)
+        inside = sorted(e.path for e in os.scandir(root) if e.is_dir() and e.name not in SKIP
+                        and not e.name.startswith((".new-", ".old-", ".was-")))  # being replaced
     except OSError:
         return []
     return [found for folder in inside for found in _find(folder, depth - 1)] if depth else []
+
+
+def _inside(top: str, path: str) -> bool:
+    try:
+        return os.path.commonpath([top, path]) == top
+    except ValueError:  # on another drive
+        return False
 
 
 def _files(folder: str) -> list[tuple[str, str]]:
@@ -116,7 +124,7 @@ def _files(folder: str) -> list[tuple[str, str]]:
         for name in sorted(names):
             path = os.path.join(place, name)
             real = os.path.realpath(path)
-            if name != SOURCE_FILE and os.path.isfile(real) and os.path.commonpath([top, real]) == top:
+            if name != SOURCE_FILE and os.path.isfile(real) and _inside(top, real):
                 found.append((os.path.relpath(path, top).replace(os.sep, "/"), path))
     return found
 
@@ -204,9 +212,7 @@ def _copy(source: str, target: str, origin: dict) -> None:
             if origin.get("repo"):
                 with open(os.path.join(new, SOURCE_FILE), "w", encoding="utf-8") as f:
                     json.dump(origin, f, indent=2)
-            if os.path.lexists(target):
-                os.rename(target, os.path.join(work, "old"))
-            os.rename(new, target)
+            pi.replace_folder(new, target)
     except OSError as e:
         raise PiError(f"Could not save the skill in {parent}. {e.strerror or e}") from e
 
@@ -340,15 +346,26 @@ def install(name: str, repo: str, path: str, on_line, stopped) -> str:
 
 
 def update(chosen: list[Skill], on_line, stopped) -> list[str]:
-    """Get the newest version of skills with a known origin. Returns the names that changed."""
-    changed = []
+    """Get the newest version of skills with a known origin. Returns the names that changed.
+
+    One that fails does not keep the others from being updated. Raises PiError about those afterwards.
+    """
+    changed, problems = [], []
     for repo in dict.fromkeys(s.repo for s in chosen if s.repo):
-        with repository(repo, on_line, stopped) as root:
-            for skill in (s for s in chosen if s.repo == repo):
-                path, new = _pick(root, repo, skill.name, skill.path)
-                if contents(new.folder) != contents(skill.folder):
-                    _copy(new.folder, skill.folder, _origin(repo, path, new))
-                    changed.append(skill.name)
+        try:
+            with repository(repo, on_line, stopped) as root:
+                for skill in (s for s in chosen if s.repo == repo):
+                    try:
+                        path, new = _pick(root, repo, skill.name, skill.path)
+                        if contents(new.folder) != contents(skill.folder):
+                            _copy(new.folder, skill.folder, _origin(repo, path, new))
+                            changed.append(skill.name)
+                    except PiError as e:
+                        problems.append(str(e))
+        except PiError as e:
+            problems.append(str(e))
+    if problems:
+        raise PiError(" ".join([f"Updated {', '.join(changed)}."] * bool(changed) + problems))
     return changed
 
 

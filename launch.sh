@@ -72,7 +72,7 @@ if ! find_python && ! { install_saved_python && find_python; }; then
     else
         hint="install Python 3 and its tkinter package"
     fi
-    echo "Without admin rights: on a computer where this app works, open Models > Programs," >&2
+    echo "Without admin rights: on a computer where this app works, open Programs," >&2
     echo "download Python for this computer, and copy the offline folder next to this app." >&2
     echo "Or: $hint" >&2
     echo "Then run this again." >&2

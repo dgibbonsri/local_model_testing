@@ -24,7 +24,8 @@ def main():
             if program == "node":
                 path = os.path.join(pi.node_folder(), "current", "node.exe" if os.name == "nt" else "bin/node")
                 if os.name == "nt":
-                    assert pi_places.current(pi_places.NO_CERTIFICATES) == ("0", "Windows user variable")
+                    assert pi_places.current(pi_places.SYSTEM_CERTIFICATES) == ("1", "Windows user variable")
+                    assert not pi_places.accepts_any_certificate()
             elif os.name == "nt":
                 (path,) = glob.glob(os.path.join(os.environ["LOCALAPPDATA"], "Programs", "Python", "Python314*",
                                                  "python.exe"))

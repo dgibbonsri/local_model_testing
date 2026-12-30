@@ -5,6 +5,7 @@ with what was there before.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 
 from . import pi, pi_context, tuning
@@ -116,16 +117,24 @@ def _so_far(made: list[dict]) -> str:
 
 
 def undo(change: dict) -> None:
-    """Put back the settings from before a change. Pi's part is left alone if it was changed since."""
-    host, name, before = change["host"], change["model"], change["before"]
+    """Put back the settings from before a change. Pi's part is left alone if it was changed since.
+
+    Pi goes first: if one of the two fails, neither is changed, so that Undo can be used again.
+    """
+    host, name, before, part, pi_changed = change["host"], change["model"], change["before"], change["pi"], False
     try:
         # Checked again here: the model may have changed while the window was open.
         if not _still(change["after"], full(stored_settings(show_model(host, name)))):
             raise pi.PiError(f"{name} was changed by something else since, so nothing was undone.")
+        if part and pi.context_state(host, name) == part["after"]:
+            pi_changed = True
+            # A model that this change added to Pi stays there, but must not send more than Ollama reads.
+            pi.restore_context(host, name, part["before"] or {"contextWindow": before["num_ctx"], "compaction": None})
         store_options(host, name, before)
-    except (OllamaError, ValueError, TypeError) as e:
+    except (OllamaError, pi.PiError, ValueError, TypeError) as e:
+        if pi_changed:
+            with contextlib.suppress(pi.PiError):
+                pi.restore_context(host, name, part["after"])
+        if isinstance(e, pi.PiError):
+            raise
         raise pi.PiError(f"The settings of {name} could not be put back. {e}") from e
-    part = change["pi"]
-    if part and pi.context_state(host, name) == part["after"]:
-        # A model that this change added to Pi stays there, but must not send more than Ollama reads.
-        pi.restore_context(host, name, part["before"] or {"contextWindow": before["num_ctx"], "compaction": None})

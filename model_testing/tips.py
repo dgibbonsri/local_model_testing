@@ -22,14 +22,14 @@ CONTROLS = {
     },
     "LauncherApp": {
         "Home": "This computer, your apps and models at a glance, and what is worth doing next.",
-        "Models": "Install, download and remove models and programs.",
-        "Tuning": "Settings that make models faster or give them more context.",
+        "Models": "Install, download and remove models.",
+        "Model Tuning": "Settings that make models faster or give them more context.",
         "Pi": "Models, packages and skills of the Pi coding agent.",
         "Refresh": "Asks Ollama again which models it has (F5).",
         "Find max context…": "Tests one model with several context sizes, to find the largest that works on this computer.",
-        "Per model": "Context, GPU layers and CPU threads of each model.",
-        "Server settings": "Settings of Ollama itself, which apply to every model.",
-        "Help": "What all these settings mean, and how to use them.",
+        "Programs": "Install or update Ollama, Python, Node.js and Pi.",
+        "Server settings": "Settings of Ollama itself, which apply to every model, where Pi keeps its files, and Node.js' certificates.",
+        "Read me": "How everything in this app works.",
         "Compare thinking…": "Asks the same questions with each thinking level, to see whether thinking gives better answers.",
         "Apply": "Stores these values in the model, so every program uses them. Undo puts the old ones back.",
         "Undo": "Puts back the settings this model had before the last change.",
@@ -43,7 +43,21 @@ CONTROLS = {
                           "Can take hours.",
         "Delete tuning results…": "Lets you choose models whose measurements are deleted. Their settings stay as they are.",
         "Auto-tune several…": "Finds the fastest settings for several models, one after another. Can take hours.",
+    },
+    "ServerPage": {
         "Apply # suggested value": "Changes these server settings to the suggested values and restarts Ollama.",
+        "Change Pi's folders…": "Chooses where Pi keeps its settings and chats.",
+        "Let Node.js, Pi and npm accept any certificate (NODE_TLS_REJECT_UNAUTHORIZED=0). Less safe.":
+            "A last resort, for when downloads still fail with a certificate error on a network where a company checks all "
+            "traffic. Others could then read or change that traffic.",
+    },
+    "ProgramsPage": {
+        "Download": "Downloads the installer of the selected program, without installing it.",
+        "Download all": "Downloads the installers of all programs, without installing them.",
+        "Install": "Downloads the selected program and installs it.",
+        "Update": "Installs the newest version of the selected program.",
+        "Install downloaded": "Installs the selected one from its downloaded copy. No internet is needed.",
+        "Delete…": "Deletes the selected download. What is installed stays.",
     },
     "ModelsPage": {
         "Install": "Downloads the model with this name and installs it in Ollama.",
@@ -52,7 +66,6 @@ CONTROLS = {
         "Recommended": "Models that suit this computer.",
         "Installed": "Models that Ollama has now.",
         "Downloaded": "Copies for computers without internet, for example on a USB stick.",
-        "Programs": "Install or update Ollama, Python and Node.js.",
         "Remove…": "Removes the selected model from Ollama and frees its disk space. Asks first.",
         "Add to Pi": "Lets the Pi coding agent use the selected model.",
         "Hide Chinese models": "Leaves out models from makers based in China.",
@@ -60,13 +73,7 @@ CONTROLS = {
         "Install downloaded": "Installs the selected one from its downloaded copy. No internet is needed.",
         "Change folder…": "Chooses where the copies are, for example on a USB stick.",
         "Delete…": "Deletes the selected download. What is installed stays.",
-        "Download all": "Downloads the installers of all programs, without installing them.",
-        "Update": "Installs the newest version of the selected program.",
-        "Let Node.js, Pi and npm accept any certificate (NODE_TLS_REJECT_UNAUTHORIZED=0). Less safe.":
-            "Only for networks where a company checks all traffic and downloads fail with a certificate error. Others could "
-            "then read or change that traffic.",
     },
-    "ProgramRow": {},
     "PiPage": {
         "Pi's website": "Opens pi.dev in your browser.",
         "Check for updates": "Looks for newer versions of Pi and its packages.",
@@ -76,7 +83,6 @@ CONTROLS = {
         "Open settings folder": "Opens the folder where Pi keeps its models, packages, skills and logins.",
         "Open models.json": "Opens Pi's list of servers and models, in the program your computer uses for .json files. "
                             "It can contain tokens, so be careful with sharing it.",
-        "Change Pi's folders…": "Chooses where Pi keeps its settings and chats.",
         "Models": "The models Pi can use.",
         "Ollama": "Models from Ollama on this app's address.",
         "Other servers": "Servers such as llama.cpp, LM Studio or vLLM.",
@@ -118,7 +124,7 @@ CONTROLS = {
         "Server settings": "Goes to the settings of Ollama itself.",
         "Auto-tune…": "Finds the fastest settings for the selected model with the context it has now.",
         "Change context…": "Goes to the selected model on the Pi page, where you can change its context.",
-        "Tuning settings": "Goes to the settings of the selected model.",
+        "Model Tuning": "Goes to the settings of the selected model.",
         "Apply fastest": "Stores the fastest settings that auto-tune measured for this context in the model.",
         "Undo": "Puts back the settings the selected model had before the last change.",
         "Why?": "Explains the settings of the selected model and shows the tests behind them.",
@@ -242,6 +248,8 @@ HEADINGS = {
     },
     "LauncherApp": {
         "Status": "Whether the model uses the fastest settings that auto-tune found.",
+    },
+    "ServerPage": {
         "Setting": "Name of the environment variable that Ollama reads.",
         "Current value": "What Ollama uses now. default = not set.",
         "Suggested": "What this app advises for this computer.",
@@ -254,6 +262,10 @@ HEADINGS = {
     },
     "ModelsPage": {
         "Status": "Whether you have it already.",
+    },
+    "ProgramsPage": {
+        "On this computer": "The version that is installed now.",
+        "Status": "Whether a copy is in the download folder.",
         "Program": "Programs that this app or Pi needs.",
         "Newest": "The newest version online.",
         "Downloaded": "The version in the download folder.",

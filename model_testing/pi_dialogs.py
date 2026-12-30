@@ -116,8 +116,13 @@ class ServerDialog(Dialog):
             ("images", "Images", 90, "w", False), ("thinking", "Thinking", 90, "w", False)], px, height=5,
             on_select=lambda: self._fill(self.models.get(self.table.selected())))
         self.table.pack(fill="both", expand=True)
+        self.filled = self._details()
         self._draw_key()
         self._draw_models()
+
+    def _details(self) -> tuple:
+        """What is in the boxes about a model, besides its name."""
+        return self.context_var.get().strip(), self.images_var.get(), self.thinking_var.get()
 
     def _kind(self):
         return next(k for k, label in KEYS.items() if label == self.kind_var.get())
@@ -141,6 +146,7 @@ class ServerDialog(Dialog):
             self.context_var.set(model.get("contextWindow") or "")
             self.images_var.set("image" in (model.get("input") or []))
             self.thinking_var.set(bool(model.get("reasoning")))
+            self.filled = self._details()
 
     def add(self) -> bool:
         name, size = self.id_var.get().strip(), re.sub(r"[\s,._]", "", self.context_var.get())
@@ -159,6 +165,7 @@ class ServerDialog(Dialog):
             entry["reasoning"] = self.thinking_var.get()
         self.models[name] = entry
         self._draw_models()
+        self.filled = self._details()
         self.say("" if size else "Without a context size, Pi assumes 128,000 tokens.", "info")
         return True
 
@@ -239,8 +246,8 @@ class ServerDialog(Dialog):
             self.say("The token has a line break in it. Paste it again.")
         else:
             typed = self.id_var.get().strip()
-            if typed and typed not in self.models and typed != self.table.selected() and not self.add():
-                return  # typed but not added yet: the user means it to be saved
+            if typed and (typed not in self.models or self._details() != self.filled) and not self.add():
+                return  # typed or changed but not added yet: the user means it to be saved
             if not self.name and not self.models:
                 self.say("Add at least one model, or Pi has nothing to choose.")
                 return

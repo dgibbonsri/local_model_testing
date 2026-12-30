@@ -155,7 +155,7 @@ def _count(number: int, what: str) -> str:
 
 
 def server_line(items: dict) -> str:
-    """Ollama's server settings in a few words. `items` is what launcher.py keeps in settings_items."""
+    """Ollama's server settings in a few words. `items` is ServerPage.items."""
     def value(name):
         return (items.get(name) or {}).get("value")
     flash, context = value("OLLAMA_FLASH_ATTENTION"), value("OLLAMA_CONTEXT_LENGTH")

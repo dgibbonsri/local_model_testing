@@ -131,8 +131,8 @@ class GuidedDialog(tk.Toplevel):
                                         k: v[tuning.DRAFT] for k, v in app.tuning.items() if tuning.DRAFT in v})[model.name]
 
     def _plan(self, choice) -> list:
-        app, page = self.app, self.app.models_page
-        versions = {name: (page.installed.get(name) and page.installed[name].version) or "" for name in ("ollama", "pi")}
+        app, page, here = self.app, self.app.models_page, self.app.programs_page.installed
+        versions = {name: (here.get(name) and here[name].version) or "" for name in ("ollama", "pi")}
         if app.connected:
             versions["ollama"] = versions["ollama"] or page.version or "?"
         best, model = self._best(choice.name), self._model(choice.name)
@@ -144,7 +144,7 @@ class GuidedDialog(tk.Toplevel):
         app = self.app
         if not tuning.is_local(self.host):
             return "This needs Ollama on this computer. Change the address at the top of the main window."
-        if not all(app.models_page.installed.get(name) for name in ("ollama", "pi")):
+        if not all(app.programs_page.installed.get(name) for name in ("ollama", "pi")):
             return "Looking at what is installed…"
         for step in plan:
             if step.key in programs.PROGRAMS and not step.done and programs.cannot_install(step.key):
@@ -167,9 +167,8 @@ class GuidedDialog(tk.Toplevel):
             notes = []
             if choice and any(s.key == "ollama" and not s.done for s in plan) and programs.needs_admin("ollama"):
                 notes.append("You will be asked for an admin password to update Ollama.")
-            if choice and any(s.key == "pi" and not s.done for s in plan) and pi_places.installing_skips_certificates():
-                notes.append("Installing Pi also sets NODE_TLS_REJECT_UNAUTHORIZED to 0, so Node.js programs stop checking "
-                             "certificates. You can change that under Models > Programs.")
+            if choice and any(s.key == "pi" and not s.done for s in plan) and pi_places.installing_sets_certificates():
+                notes.append(f"This installs Pi. {pi_places.ABOUT_CERTIFICATES}")
             self.say(problem or " ".join(notes), ui.WARN)
         self.start_btn.configure(state="disabled" if problem or not choice else "normal")
         ui.show_buttons([self.start_btn, self.stop_btn], {self.stop_btn if self.busy else self.start_btn}, side="left")
@@ -250,7 +249,7 @@ class GuidedDialog(tk.Toplevel):
             app.settings_changed({c["model"]: c["after"] for c in job.changes})
         text = f"{job.name} is ready. {guided.next_step(job.name, self.use)}" if ok else ""
         app.refresh_models(text or None)
-        app.models_page.look_for_programs(online=False)
+        app.programs_page.look_for_programs(online=False)
         if not self.winfo_exists():
             return
         self.bar.pack_forget()

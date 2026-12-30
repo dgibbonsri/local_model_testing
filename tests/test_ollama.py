@@ -36,6 +36,23 @@ class Speed(unittest.TestCase):
                 self.assertIn("out of memory", result["error"])
                 self.assertIsNone(result["speed"])
 
+    def test_loading_may_take_longer_than_a_test(self):
+        asked = []
+
+        def generate(*_args, timeout, **_more):
+            asked.append(timeout)
+            raise OllamaError("x")
+        with mock.patch("model_testing.runner.generate", generate):
+            time_model("http://localhost:1", mock.Mock(), timeout=180)
+        self.assertGreaterEqual(asked[0], 1800)
+
+    def test_no_proxy_for_this_computer(self):
+        with FakeOllama() as fake, mock.patch.dict(os.environ, http_proxy="http://127.0.0.1:9", no_proxy=""):
+            self.assertIsNone(time_model(fake.host, list_models(fake.host)[0], should_stop=lambda: False)["error"])
+            pull_model(fake.host, "new:1b")
+            with self.assertRaises(OllamaError):
+                list_models("http://ollama.invalid:11434", timeout=5)  # others do go through it
+
     def test_stop(self):
         with FakeOllama() as fake, self.assertRaises(Cancelled):
             time_model(fake.host, list_models(fake.host)[0], should_stop=lambda: True)
@@ -91,6 +108,26 @@ class Commands(unittest.TestCase):
         for value in ("", "1; rm x", "$(x)", "a b", '"', "1\n2"):
             with self.assertRaises(ValueError):
                 setting_commands("OLLAMA_KEEP_ALIVE", value, "linux")
+
+    def test_removed_windows_setting_is_gone_at_once(self):
+        """Also when this app was started with it, and Undo is known before anything can go wrong."""
+        name, stored, kept = "OLLAMA_KV_CACHE_TYPE", {"OLLAMA_KV_CACHE_TYPE": "q8_0"}, []
+
+        def run(command, **_more):
+            if command[0] == "setx":
+                stored[command[1]] = command[2]
+            else:
+                del stored[name]
+        with (mock.patch.dict(os.environ, {name: "q8_0"}), mock.patch("subprocess.run", run),
+              mock.patch.object(server_settings, "_windows_environment", lambda whole: {} if whole else dict(stored))):
+            server_settings.apply_settings({name: None}, "windows", kept.append)
+            self.assertIsNone(server_settings.own_value(name, "windows"))
+            server_settings.apply_settings({name: None}, "windows", kept.append)  # nothing left to do
+            self.assertEqual(kept, [{name: "q8_0"}])
+            with (mock.patch.object(server_settings, "_ollama_environment", return_value={}),
+                  self.assertRaisesRegex(OllamaError, "is used instead")):
+                server_settings.apply_settings({name: "f16"}, "windows", kept.append)
+            self.assertEqual(kept[1:], [{name: None}])
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "needs a Linux shell")
     def test_service_settings_are_applied_and_undone(self):

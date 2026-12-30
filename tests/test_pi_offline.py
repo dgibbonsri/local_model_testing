@@ -2,6 +2,8 @@ import base64
 import hashlib
 import json
 import os
+import shutil
+import subprocess
 import tempfile
 import unittest
 import urllib.error
@@ -117,7 +119,49 @@ class SavingTests(OfflineCase):
         self.assertEqual(sorted(os.listdir(self.dir)), ["a.tgz", "pi"])
 
 
+    def test_a_changed_install_script_leaves_earlier_copies_alone(self):
+        script = b""
+
+        def get(url):
+            if "/install." in url:
+                return script
+            if url.endswith("SHASUMS256.txt"):
+                return "\n".join(f"{'0' * 64}  node-v22.1.0-linux-{chip}.tar.gz" for chip in ("x64", "arm64")).encode()
+            return json.dumps({"version": "1.0.0", "packages": []}).encode()
+        with (mock.patch.object(pi_offline, "_get", get), mock.patch.object(pi_offline, "_latest_tag", lambda _repo: "1.0"),
+              mock.patch.object(pi_offline, "_download_all", lambda jobs, *_more: [checksum(b"x")] * len(jobs))):
+            for computer, script in (("Linux", b"one"), ("Linux (ARM)", b"two")):
+                pi_offline.save_pi(self.dir, computer, lambda _l: None, lambda: False)
+        saved = pi_offline.list_saved(self.dir)
+        self.assertEqual(len(saved), 2)
+        for item in saved:
+            pi_offline._checked(self.dir, item.data["installer"])  # raises PiError if it is damaged
+
+
 class InstallTests(OfflineCase):
+    @unittest.skipUnless(os.name == "nt", "elsewhere versions are side by side")
+    def test_replacing_node_while_it_runs(self):
+        current = os.path.join(self.dir, "node", "current")
+        os.makedirs(current)
+        program = os.path.join(current, "ping.exe")
+        shutil.copyfile(os.path.join(os.environ["SystemRoot"], "System32", "ping.exe"), program)
+
+        def unpack(_archive, work):
+            os.makedirs(os.path.join(work, "node-2"))
+            open(os.path.join(work, "node-2", "new"), "w").close()
+        running = subprocess.Popen([program, "-n", "30", "127.0.0.1"], stdout=subprocess.DEVNULL)
+        try:
+            with mock.patch.object(pi_offline, "_unpack", unpack):
+                pi_offline.place_folder("x", os.path.join(self.dir, "node"), "node-2")
+                self.assertEqual(os.listdir(current), ["new"])
+        finally:
+            running.kill()
+            running.wait()
+        with mock.patch.object(pi_offline, "_unpack", unpack), open(os.path.join(current, "new")):
+            with mock.patch("time.sleep"), self.assertRaisesRegex(PiError, "in use"):
+                pi_offline.place_folder("x", os.path.join(self.dir, "node"), "node-2")
+        self.assertEqual(os.listdir(os.path.join(self.dir, "node")), ["current"])  # and the leftovers are gone
+
     def test_library_answers_like_npm(self):
         self.save(extra={"node_modules/dep": locked("dep"),
                          "node_modules/@me/tool/node_modules/dep": locked("dep", version="1.10.0"),

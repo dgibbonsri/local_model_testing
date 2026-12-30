@@ -389,7 +389,7 @@ class AutoTuneManyDialog(tk.Toplevel):
     def _applied(self, names):
         if self.winfo_exists():
             self._draw()
-            self._say(f"Applied to {', '.join(names)}. Undo is on the Home and Tuning pages.", ui.OK)
+            self._say(f"Applied to {', '.join(names)}. Undo is on the Home and Model Tuning pages.", ui.OK)
 
     def close(self):
         if self.busy and not self.stop_event.is_set() and not messagebox.askyesno(

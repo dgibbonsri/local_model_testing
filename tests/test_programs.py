@@ -237,7 +237,7 @@ class Folder(unittest.TestCase):
         found = launch()
         self.assertEqual(found.returncode, 1)
         self.assertIn("damaged", found.stderr)  # its checksum isn't on record
-        self.assertIn("Models > Programs", found.stderr)
+        self.assertIn("open Programs", found.stderr)
         with open(os.path.join(folder, "linux.json"), "w") as f:
             json.dump({"digest": digest}, f)
         for _ in range(2):  # the second time it is already installed
@@ -284,12 +284,15 @@ class Folder(unittest.TestCase):
         with mock.patch("model_testing.programs.find_ollama", return_value=None):
             self.assertEqual(programs.installed("ollama").version, "")
 
-    def test_installing_keeps_a_certificate_choice(self):
-        for windows, value, skips in ((True, "", True), (True, "1", False), (True, "0", False), (False, "", False)):
-            with self.subTest(windows=windows, value=value), mock.patch.object(pi_places, "WINDOWS", windows), \
-                    mock.patch.object(pi_places, "current", return_value=(value, "")):
-                self.assertEqual(pi_places.installing_skips_certificates(), skips)
-                self.assertEqual(pi_places.accepts_any_certificate(), value == "0")
+    def test_installing_trusts_system_certificates_but_never_any(self):
+        for value, windows, saved in (("", True, ["1"]), ("0", True, []), ("1", True, []), ("", False, [])):
+            asked = []
+            with (mock.patch.object(pi_places, "WINDOWS", windows),
+                  mock.patch.object(pi_places, "current", lambda name: (asked.append(name) or value, "")),
+                  mock.patch.object(pi_places, "save") as save):
+                pi_places.trust_system_certificates()
+            self.assertEqual(save.call_args_list, [mock.call("NODE_USE_SYSTEM_CA", v) for v in saved])
+            self.assertNotIn(pi_places.NO_CERTIFICATES, asked)
 
     @unittest.skipUnless(os.name == "nt", "Windows only")
     def test_windows_path_is_extended_once(self):

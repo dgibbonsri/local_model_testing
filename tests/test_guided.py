@@ -27,6 +27,9 @@ class Choices(unittest.TestCase):
         self.assertFalse(chinese & {c.name for c in guided.choices("chat", hardware(), [], 8192, True)})
         self.assertEqual(guided.choices("chat", hardware(), [], 10**9), [])
 
+    def test_a_context_that_is_just_enough_counts(self):
+        self.assertEqual([guided._tokens(t) for t in ("16K", "1M", "")], [16384, 1048576, 0])
+
     def test_installed_models_are_offered_too(self):
         with FakeOllama() as fake:
             found = guided.choices("chat", hardware(), list_models(fake.host), 8192)

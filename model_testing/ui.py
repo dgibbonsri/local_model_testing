@@ -101,6 +101,9 @@ def apply_theme(root: tk.Tk, scale: float) -> None:
                      darkcolor=color, padding=(px(8), px(7)),
                      font=root.fonts["bold"] if on else base)
         st.map(name, background=[("active", CARD2)], bordercolor=[("focus", ACCENT)])
+    st.configure("NavLink.TButton", background=BG, foreground=BLUE, bordercolor=BG, lightcolor=BG, darkcolor=BG,
+                 padding=(px(8), px(7)))
+    st.map("NavLink.TButton", background=[("active", CARD2)], bordercolor=[("focus", ACCENT)])
 
     box = px(20)
     root.tick_images = [_tick_image(root, box, CARD2, "#c3ccd7", None),  # kept so Tk can use them

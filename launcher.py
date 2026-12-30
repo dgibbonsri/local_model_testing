@@ -16,7 +16,7 @@ from tkinter import messagebox, simpledialog, ttk
 ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
 
-from model_testing import applied, catalog, full_context, home, pi, pi_context, programs, server_settings, thinking, tuning, ui, why
+from model_testing import applied, catalog, full_context, home, pi, pi_context, programs, thinking, tuning, ui, why
 from model_testing.apply_dialog import ApplyDialog
 from model_testing.autotune_dialog import AutoTuneDialog
 from model_testing.autotune_many import AutoTuneManyDialog
@@ -27,8 +27,10 @@ from model_testing.home_page import HomePage
 from model_testing.max_context_dialog import MaxContextDialog
 from model_testing.models_page import ModelsPage
 from model_testing.pi_page import PiPage
-from model_testing.ollama_client import list_models, loaded_models, OllamaError, show_model
-from model_testing.server_settings import collect_ollama_settings, command_note, setting_commands
+from model_testing.programs_page import ProgramsPage
+from model_testing.readme_page import ReadmePage
+from model_testing.server_page import ServerPage
+from model_testing.ollama_client import list_models, OllamaError, show_model
 from model_testing.thinking_dialog import ThinkingDialog
 from model_testing.uses import turn_text, USES
 from model_testing.why_dialog import WhyDialog
@@ -45,10 +47,9 @@ def open_path(path: str) -> None:
 
 APP_NAME = "Local Model Manager"
 NO_RECOMMENDATION = tuning.Recommendation({}, "")
-NOTHING = object()  # no earlier value, as None is one
 
 
-FIELD_TIPS = {  # for the fields on the Tuning page
+FIELD_TIPS = {  # for the fields on the Model Tuning page
     "num_ctx": "Tokens the model can read at once: your text, its replies and everything before. 1,000 tokens are about 750 words. "
                "More needs more memory and can be slower. Empty = stays as it is.",
     "num_gpu": "How many layers of the model run on the GPU. 99 = all, the fastest if they fit in its memory; 0 = none. "
@@ -66,6 +67,7 @@ class LauncherApp(tk.Tk):
     thinking_path = os.path.join(ROOT, "thinking.json")
     settings_path = os.path.join(ROOT, "settings.json")
     offline_dir = os.path.join(ROOT, "offline_models")  # until another folder is chosen
+    readme_path = os.path.join(ROOT, "README.md")
     open_path = staticmethod(open_path)
 
     def __init__(self):
@@ -93,12 +95,11 @@ class LauncherApp(tk.Tk):
         self.full_results = full_context.load(self.full_path)  # model name -> tests with a full context
         self.thinking = thinking.load(self.thinking_path)  # model name -> comparison of its thinking levels
         self.recommended = {}      # model name -> tuning.Recommendation
-        self.settings_items = {}   # server setting name -> details
 
         self._build_ui()
-        self.load_server_settings()
+        self.server_page.load()
         self.refresh_models()
-        self.models_page.look_for_programs(online=False)
+        self.programs_page.look_for_programs(online=False)
         self.protocol("WM_DELETE_WINDOW", self.quit_app)
         ui.full_screen_key(self)
         self.bind("<F5>", lambda _e: self.refresh_models())
@@ -113,9 +114,9 @@ class LauncherApp(tk.Tk):
         px = self.px
         header = ttk.Frame(self, padding=(px(16), px(12), px(16), px(8)))
         header.pack(fill="x")
-        ttk.Label(header, text=APP_NAME, style="Title.TLabel").pack(side="left", padx=(0, px(14)))
         self.nav = {}
-        for key, label in (("home", "Home"), ("models", "Models"), ("tuning", "Tuning"), ("pi", "Pi")):
+        for key, label in (("home", "Home"), ("models", "Models"), ("tuning", "Model Tuning"), ("pi", "Pi"),
+                           ("programs", "Programs"), ("server", "Server settings"), ("readme", "Read me")):
             btn = ttk.Button(header, text=label, width=ui.button_width(self, label),
                              command=lambda k=key: self.show_page(k))
             btn.pack(side="left", padx=(0, px(4)))
@@ -140,8 +141,9 @@ class LauncherApp(tk.Tk):
         body.rowconfigure(0, weight=1)
         body.columnconfigure(0, weight=1)
         self.pages = {}
-        for key, build in (("tuning", self._build_tuning), ("models", self._build_models),
-                           ("pi", self._build_pi), ("home", self._build_home)):  # home shows what the others know
+        for key, build in (("tuning", self._build_tuning), ("models", self._build_models), ("programs", self._build_programs),
+                           ("server", self._build_server), ("pi", self._build_pi), ("readme", self._build_readme),
+                           ("home", self._build_home)):  # home shows what the others know
             page = ttk.Frame(body)
             page.grid(row=0, column=0, sticky="nsew")
             build(page)
@@ -152,15 +154,29 @@ class LauncherApp(tk.Tk):
         self.page = key
         self.pages[key].tkraise()
         for name, btn in self.nav.items():
-            btn.configure(style="NavOn.TButton" if name == key else "Nav.TButton")
-        if key == "home":
-            self.home_page.opened()
+            btn.configure(style="NavOn.TButton" if name == key else "NavLink.TButton" if name == "readme" else "Nav.TButton")
+        page = {"home": self.home_page, "programs": self.programs_page, "server": self.server_page,
+                "readme": self.readme_page}.get(key)
+        if page:
+            page.opened()
         if key == "pi":
             self.pi_page.refresh()  # Pi may have changed its files
 
     def _build_models(self, page):
         self.models_page = ModelsPage(page, self)
         self.models_page.pack(fill="both", expand=True)
+
+    def _build_programs(self, page):
+        self.programs_page = ProgramsPage(page, self)
+        self.programs_page.pack(fill="both", expand=True)
+
+    def _build_server(self, page):
+        self.server_page = ServerPage(page, self)
+        self.server_page.pack(fill="both", expand=True)
+
+    def _build_readme(self, page):
+        self.readme_page = ReadmePage(page, self)
+        self.readme_page.pack(fill="both", expand=True)
 
     def _build_pi(self, page):
         self.pi_page = PiPage(page, self)
@@ -183,12 +199,16 @@ class LauncherApp(tk.Tk):
     def _on_call(self, function):
         function()
 
+    def downloading(self) -> bool:
+        """Is something being downloaded, installed or deleted on the Models or Programs page?"""
+        return self.models_page.pulling or self.programs_page.pulling
+
     def busy_reason(self) -> str | None:
         """Why a speed test can't start now, if it can't."""
         if self.running:
             return "Another test is running. Wait for it or stop it first."
-        if self.models_page.pulling:
-            return "A model is downloading, which would slow the test. Wait for it or stop it."
+        if self.downloading():
+            return "Something is downloading, which would slow the test. Wait for it or stop it."
         if self.pi_page.working:
             return "Pi is being changed, which would slow the test. Wait for it or stop it."
         return None
@@ -203,44 +223,9 @@ class LauncherApp(tk.Tk):
         colors = {"info": ui.MUTED, "ok": ui.OK, "warn": ui.WARN, "error": ui.ERR}
         self.status.configure(text=" ".join(text.split())[:220], foreground=colors[kind])
 
-    # ---------------- Tuning page ----------------
+    # ---------------- Model Tuning page ----------------
 
-    def _build_tuning(self, page):
-        px = self.px
-        tabs = ttk.Frame(page)
-        tabs.pack(fill="x", pady=(0, px(8)))
-        self.tuning_nav, self.tuning_views = {}, {}
-        holder = ttk.Frame(page)
-        holder.pack(fill="both", expand=True)
-        holder.rowconfigure(0, weight=1)
-        holder.columnconfigure(0, weight=1)
-        for key, label, build in (("models", "Per model", self._build_model_tuning),
-                                  ("server", "Server settings", self._build_server),
-                                  ("help", "Help", self._build_help)):
-            btn = ttk.Button(tabs, text=label, command=lambda k=key: self.show_tuning(k))
-            btn.pack(side="left", padx=(0, px(4)))
-            view = ttk.Frame(holder)
-            view.grid(row=0, column=0, sticky="nsew")
-            build(view)
-            self.tuning_nav[key], self.tuning_views[key] = btn, view
-        ttk.Label(tabs, text=self.hardware.describe(), style="BgMuted.TLabel",
-                  font=self.fonts["small"]).pack(side="right")
-        self.delete_btn = ttk.Button(tabs, text="Delete tuning results…", style="Danger.TButton", command=self.open_delete_results)
-        self.show_tuning("models")
-
-    def show_tuning(self, key: str):
-        self.tuning_views[key].tkraise()
-        for name, btn in self.tuning_nav.items():
-            btn.configure(style="NavOn.TButton" if name == key else "Nav.TButton")
-        self.tuning_view = key
-        self._draw_delete_button()
-
-    def _draw_delete_button(self):
-        """Only where the results are shown, and if there are any."""
-        useful = self.tuning_view == "models" and self.names_with_results()
-        ui.show_buttons([self.delete_btn], {self.delete_btn} if useful else set(), side="right", padx=(0, self.px(12)))
-
-    def _build_model_tuning(self, view):
+    def _build_tuning(self, view):
         px = self.px
         edit = ui.card(view, px=px)
         edit.outer.pack(side="bottom", fill="x", pady=(px(10), 0))
@@ -317,11 +302,17 @@ class LauncherApp(tk.Tk):
                                   "Tuned: auto-tune timed the model on this computer, and it uses the fastest settings found for its "
                                   "context. Select a model and press Why these settings? to see more.")
         self.tuned_label.pack(side="left")
+        ttk.Label(top, text=self.hardware.describe(), style="Muted.TLabel", font=self.fonts["small"]).pack(side="right")
+        top = ttk.Frame(table, style="Plain.TFrame")
+        top.pack(fill="x", pady=(0, px(6)))
         self.recommend_all_btn = ttk.Button(top, text="Apply recommended to all…", command=self.use_recommended_all)
         self.undo_all_btn = ttk.Button(top, command=lambda: self.undo_settings(self.last_batch()))
         self.tune_many_btn = ttk.Button(top, text="Auto-tune several…", command=self.open_autotune_many)
         self.max_btn = ttk.Button(top, text="Find max context…", command=lambda: self.open_max_context(self.tuning_table.selected()))
         self.full_btn = ttk.Button(top, text="Test full context…", command=lambda: self.open_full_context(self.tuning_table.selected()))
+        self.delete_btn = ttk.Button(top, text="Delete tuning results…", style="Danger.TButton", command=self.open_delete_results)
+        self.list_buttons = [self.tune_many_btn, self.recommend_all_btn, self.undo_all_btn, self.max_btn, self.full_btn,
+                             self.delete_btn]
         self.tuning_table = ui.Table(table, [
             ("name", "Model", 160, "w", True), ("status", "Status", 135, "w", False),
             ("use", "Used for", 105, "w", False), ("good", "Good for", 115, "w", False), ("can", "Can do", 190, "w", False),
@@ -329,189 +320,6 @@ class LauncherApp(tk.Tk):
             ("basis", "Based on", 140, "w", False)],
             px, height=5, on_select=self._show_tuning, drop=("can", "good"))
         self.tuning_table.pack(fill="both", expand=True)
-
-    def _build_server(self, view):
-        px = self.px
-        detail = ui.card(view, px=px)
-        detail.outer.pack(side="bottom", fill="x", pady=(px(10), 0))
-        self.server_title = ttk.Label(detail, text="", style="Head.TLabel")
-        self.server_title.pack(anchor="w")
-        self.server_effect = ttk.Label(detail, style="Muted.TLabel", justify="left")
-        ui.wrap(self.server_effect, detail)
-        self.server_effect.pack(anchor="w", pady=(px(2), px(8)))
-        row = ttk.Frame(detail, style="Plain.TFrame")
-        row.pack(fill="x", pady=(0, px(8)))
-        ttk.Label(row, text="New value", style="Card.TLabel").pack(side="left", padx=(0, px(8)))
-        self.server_value = tk.StringVar()
-        self.server_value.trace_add("write", lambda *_: self._draw_commands())
-        self.server_entry = ttk.Entry(row, textvariable=self.server_value, width=12)
-        ui.tip(self.server_entry, "The new value for the selected setting. What to choose is explained above.")
-        self.server_entry.pack(side="left")
-        self.server_commands = ()
-        self.server_problem = ttk.Label(row, style="Card.TLabel", foreground=ui.ERR)
-        self.server_problem.pack(side="left", padx=px(12))
-        self.server_cmd = ui.text_box(detail, self, height=4, mono=True)
-        row = self.server_row = ttk.Frame(detail, style="Plain.TFrame")
-        row.pack(anchor="w", pady=(px(8), 0))
-        self.server_buttons = [
-            ttk.Button(row, text="Apply", style="Accent.TButton", command=self.apply_server),
-            ttk.Button(row, text="Undo", command=self.undo_server),
-            ttk.Button(row, text="Use Ollama's default", command=lambda: self.change_server({self.server_table.selected(): None})),
-            ttk.Button(row, text="Copy command", style="Accent.TButton", command=lambda: self._copy_setting(0)),
-            ttk.Button(row, text="Copy undo command", command=lambda: self._copy_setting(1))]
-        for button, about in zip(self.server_buttons, (
-                "Changes the selected setting and restarts Ollama where possible.",
-                "Puts back the value from before the last change and restarts Ollama where possible.",
-                "Removes the value stored by this app, so Ollama decides itself.",
-                "Copies a command that changes the setting. Run it in a terminal on the computer with Ollama.",
-                "Copies a command that puts the old value back.")):
-            ui.tip(button, about)
-        self.server_note = ttk.Label(detail, style="Muted.TLabel", font=self.fonts["small"], justify="left")
-        ui.wrap(self.server_note, detail)
-        self.server_note.pack(anchor="w", pady=(px(8), 0))
-        table = ui.card(view, px=px)
-        table.outer.pack(fill="both", expand=True)
-        top = ttk.Frame(table, style="Plain.TFrame")
-        top.pack(fill="x", pady=(0, px(6)))
-        ttk.Label(top, text="Ollama server settings (apply to every model)", style="Head.TLabel").pack(side="left")
-        self.server_all_btn = ttk.Button(top, text="Apply suggested", command=lambda: self.change_server(
-            server_settings.suggested(list(self.settings_items.values()))))
-        self.server_table = ui.Table(table, [
-            ("name", "Setting", 235, "w", False), ("value", "Current value", 110, "w", False),
-            ("advised", "Suggested", 110, "w", False), ("effect", "What it does", 400, "w", True)], px, height=5,
-            on_select=self._show_setting)
-        self.server_table.pack(fill="both", expand=True)
-
-    def _build_help(self, view):
-        box = ui.card(view, px=self.px)
-        box.outer.pack(fill="both", expand=True)
-        text = ui.text_box(box, self, mono=True)
-        text.outer.pack(fill="both", expand=True)
-        ui.set_text(text, [(line + "\n", "head" if line.isupper() or line.startswith("EVERY ")
-                            else None) for line in tuning.HOW_TO.splitlines()])
-
-    def load_server_settings(self):
-        self.settings_items = {i["name"]: i for i in collect_ollama_settings()}
-        self.server_system = next(iter(self.settings_items.values()))["system"]
-        self.server_manual = ("Ollama runs on another computer, so change its settings there."
-                              if not tuning.is_local(self.host) else server_settings.cannot_apply(self.server_system))
-        by_service = server_settings.restarts(self.server_system)
-        self.server_note.configure(text=(
-            f"{self.server_manual} Paste the command into a terminal there. {command_note()}" if self.server_manual else
-            "Apply restarts Ollama, which stops any model that is running."
-            + (" It asks for your password." if self.server_system == "systemd" else "") if by_service else
-            "After Apply, quit Ollama and open it again." + (
-                " macOS forgets these settings when the computer restarts." if self.server_system == "macos" else "")))
-        wanted = len(server_settings.suggested(list(self.settings_items.values())))
-        self.server_all_btn.configure(text=f"Apply {wanted} suggested value{'' if wanted == 1 else 's'}")
-        ui.show_buttons([self.server_all_btn], {self.server_all_btn} if wanted and not self.server_manual else set(), side="right")
-        self.server_table.set_rows(
-            {"id": name, "sort": {}, "tags": () if i["value"] else ("muted",),
-             "cells": {"name": name, "value": i["value"] or "default", "effect": i["effect"], "advised": i["advised"]}}
-            for name, i in self.settings_items.items())
-
-    def _show_setting(self):
-        item = self.settings_items.get(self.server_table.selected())
-        if not item:
-            return
-        self.server_title.configure(text=item["name"])
-        self.server_effect.configure(text=f"{item['effect']} {item['advice']} (Advice from Ollama's documentation, "
-                                          "not measured here.)" + (
-            " It changes how much memory models take, so auto-tune them again afterwards."
-            if item["name"] in server_settings.MEMORY else ""))
-        self.server_entry.configure(state="normal" if item["example"] else "disabled")
-        self.server_value.set(item["value"] or item["example"] or "")
-        self._draw_commands()
-
-    def _draw_commands(self):
-        """The commands that set the typed value, and undo it."""
-        item, self.server_commands = self.settings_items.get(self.server_table.selected()), ()
-        if not item:
-            return
-        text, tag, value = "Set this in Ollama's own configuration.", "muted", self.server_value.get().strip()
-        if item["example"]:
-            try:
-                self.server_commands = setting_commands(item["name"], value, item["system"])
-                text, tag = self.server_commands[0], None
-            except ValueError as e:
-                text = str(e)
-        ui.set_text(self.server_cmd, [(text, tag)])
-        by_hand = bool(self.server_manual or not item["example"])
-        self.server_problem.configure(text="" if by_hand or self.server_commands else text)
-        if not by_hand:
-            self.server_cmd.outer.pack_forget()
-        elif not self.server_cmd.outer.winfo_manager():
-            self.server_cmd.outer.pack(fill="x", before=self.server_row)
-        direct = not by_hand and bool(self.server_commands)
-        useful = (direct and value != item["value"], not by_hand and self._server_before(item["name"]) is not NOTHING,
-                  not by_hand and server_settings.own_value(item["name"], self.server_system),
-                  by_hand and self.server_commands, by_hand and self.server_commands and item["value"])
-        ui.show_buttons(self.server_buttons, {button for button, on in zip(self.server_buttons, useful) if on},
-                        side="left", padx=(0, self.px(6)))
-
-    def _server_before(self, name):
-        """What this app's value for a server setting was before the last change, or NOTHING if that can't be undone."""
-        saved = self.models_page.settings.get("server_undo")
-        change = saved.get(name) if isinstance(saved, dict) else None
-        if not isinstance(change, dict) or change.get("after") != server_settings.own_value(name, self.server_system):
-            return NOTHING  # changed by something else since
-        return change.get("before")
-
-    def apply_server(self):
-        if self.server_commands:
-            self.change_server({self.server_table.selected(): self.server_value.get().strip()})
-
-    def undo_server(self):
-        name = self.server_table.selected()
-        before = self._server_before(name)
-        if before is not NOTHING:
-            self.change_server({name: before}, undo=True)
-
-    def change_server(self, changes: dict, undo=False):
-        """Change Ollama's own settings (None: this app's value goes away) and restart it where possible."""
-        system, host = self.server_system, self.host
-        problem = self.busy_reason()
-        if problem or not changes:
-            self.notify(problem or "Nothing to change.", "warn")
-            return
-
-        def job(progress):
-            try:
-                loaded = list(loaded_models(host, {}))
-            except (OllamaError, ValueError, TypeError, AttributeError):
-                loaded = []
-            progress("Changing Ollama's settings." + (" Enter your password when asked." if system == "systemd" else "") + (
-                f" This stops {', '.join(loaded)}." if loaded and server_settings.restarts(system) else ""))
-            before = server_settings.apply_settings(changes, system)
-            if server_settings.restarts(system) and not programs.wait_until_ready(host):
-                raise OllamaError("The settings are stored, but Ollama does not answer after the restart. Undo may help.")
-            return before
-
-        def done(before):
-            saved = self.models_page.settings.get("server_undo")
-            saved = dict(saved) if isinstance(saved, dict) else {}
-            for name, value in before.items():
-                saved.pop(name, None)
-                if not undo and value != changes[name]:
-                    saved[name] = {"before": value, "after": changes[name]}
-            self.models_page._save_setting("server_undo", saved)
-            chosen = self.server_table.selected()
-            self.load_server_settings()
-            self.server_table.select(chosen)
-            self._show_setting()
-            again = server_settings.MEMORY & set(changes)
-            text = ("Undone." if undo else "Applied.") + (
-                "" if server_settings.restarts(system) else " Quit Ollama and open it again to use it.") + (
-                " Models take another amount of memory now, so auto-tune them again." if again else "")
-            self.after(100, lambda: self.refresh_models(text))
-            return text
-        self.pi_page._work("Changing Ollama's settings…", job, done, "Server settings")
-
-    def _copy_setting(self, which: int):
-        if self.server_commands:
-            self.clipboard_clear()
-            self.clipboard_append(self.server_commands[which])
-            self.notify("Copied. Paste it into a terminal while this app is open.", "ok")
 
     def _refresh_tuning(self, reread=True):
         """Work out recommendations again and redraw everything that shows them. `reread`: also ask Ollama and Pi."""
@@ -540,20 +348,20 @@ class LauncherApp(tk.Tk):
         differs = any(rec.options and rec.options != (self.tuning.get(name) or {})
                       for name, rec in self.recommended.items())
         batch = self.last_batch()
-        self._draw_delete_button()
         self.undo_all_btn.configure(text=f"Undo for {len(batch)} models")
-        ui.show_buttons([self.max_btn, self.full_btn, self.tune_many_btn, self.recommend_all_btn, self.undo_all_btn], {
+        ui.show_buttons(self.list_buttons, {
             button for button, useful in ((self.max_btn, local and self.models), (self.full_btn, local and self.models),
                                           (self.tune_many_btn, local and self.models),
-                                          (self.recommend_all_btn, differs), (self.undo_all_btn, len(batch) > 1)) if useful},
-            side="right", padx=(self.px(6), 0))
+                                          (self.recommend_all_btn, differs), (self.undo_all_btn, len(batch) > 1),
+                                          (self.delete_btn, self.names_with_results())) if useful},
+            side="left", padx=(0, self.px(6)))
         self.models_page.refresh()
         if reread:
             self.pi_page.refresh()
         self.draw_home()
 
     def status_of(self, model) -> home.Status:
-        """Whether a model uses the best settings, for the Home and Tuning pages."""
+        """Whether a model uses the best settings, for the Home and Model Tuning pages."""
         page = self.pi_page
         if model.name not in page.used and not page.used_known:
             return home.Status("Looking…", "muted", "")
@@ -568,7 +376,7 @@ class LauncherApp(tk.Tk):
         return (status.tag,) if status.tag in ("warn", "error") else ()
 
     def _draw_statuses(self):
-        """Update what the Tuning page says about being tuned, without touching the selection or what is being typed."""
+        """Update what the Model Tuning page says about being tuned, without touching the selection or what is being typed."""
         found = {m.name: self.status_of(m) for m in self.models}
         for row in self.tuning_table.rows:
             status = found.get(row["id"])
@@ -725,7 +533,7 @@ class LauncherApp(tk.Tk):
         return None
 
     def explain_settings(self, name=None):
-        """Show why a model's settings are what they are, by default for the one selected on the Tuning page."""
+        """Show why a model's settings are what they are, by default for the one selected on the Model Tuning page."""
         model = next((m for m in self.models if m.name == (name or self.tuning_table.selected())), None)
         if model:
             WhyDialog(self, model)
@@ -874,8 +682,7 @@ class LauncherApp(tk.Tk):
             thinking.save(self.thinking_path, self.thinking)
         except OSError as e:
             self.notify(f"Could not save the comparison. {e}", "error")
-        self._show_hints()
-        self._draw_delete_button()
+        self._refresh_tuning(reread=False)
 
     def set_thinking(self, name, value):
         """Let Pi start a model with this level; None is Pi's own choice."""
@@ -981,7 +788,7 @@ class LauncherApp(tk.Tk):
                              if rec.options and rec.options != self.tuning.get(name)})
 
     def open_autotune(self, context=None):
-        """For the model selected on the Tuning page; `context` is the size to start with."""
+        """For the model selected on the Model Tuning page; `context` is the size to start with."""
         model = next((m for m in self.models if m.name == self.tuning_table.selected()), None)
         problem = self.busy_reason()
         if not model:
@@ -1088,7 +895,7 @@ class LauncherApp(tk.Tk):
             return
         moved, self.host, self.models = host != self.host, host, models
         if moved:
-            self.load_server_settings()  # they can only be changed for Ollama on this computer
+            self.server_page.load()  # they can only be changed for Ollama on this computer
         self.connected = True
         self.dot.configure(foreground=ui.OK)
         self._refresh_tuning()
@@ -1106,19 +913,23 @@ class LauncherApp(tk.Tk):
             self.dot.configure(foreground=ui.ERR)
             self.draw_home()
             if tuning.is_local(host) and not programs.find_ollama():
-                self.notify("Ollama is not installed on this computer. Install it under Models > Programs.", "error")
+                self.notify("Ollama is not installed on this computer. Install it under Programs.", "error")
             else:
                 self.notify(f"Can't reach Ollama at {host}. Is it running? ({error})", "error")
 
     # ================ events from worker threads ================
 
     def _poll_events(self):
-        try:
-            while True:
+        while True:
+            try:
                 kind, payload = self.events.get_nowait()
+            except queue.Empty:
+                break
+            try:
                 getattr(self, f"_on_{kind}")(payload)
-        except queue.Empty:
-            pass
+            except Exception as e:  # one problem must not keep all later results from being shown
+                self.report_callback_exception(*sys.exc_info())
+                self.notify(f"Something went wrong in the app. {type(e).__name__}: {e}", "error")
         self.after(80, self._poll_events)
 
     def _on_model_saved(self, name):
@@ -1131,7 +942,7 @@ class LauncherApp(tk.Tk):
         if self.running and not messagebox.askyesno(
                 "Test running", "Quit and lose the results of this test?", parent=self):
             return
-        if self.models_page.pulling and not messagebox.askyesno(
+        if self.downloading() and not messagebox.askyesno(
                 "Downloading", "Quit and stop the download? It can be continued later.",
                 parent=self):
             return
@@ -1140,6 +951,7 @@ class LauncherApp(tk.Tk):
                 parent=self):
             return
         self.models_page.stop_event.set()
+        self.programs_page.stop_event.set()
         self.pi_page.stop_event.set()
         if self.pi_page.worker:
             self.pi_page.worker.join(12)  # let it stop Pi before the app is gone

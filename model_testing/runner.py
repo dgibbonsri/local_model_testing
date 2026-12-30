@@ -6,6 +6,8 @@ import statistics
 from .ollama_client import generate, let_ollama_decide, loaded_model, ModelInfo, OllamaError
 from .questions import PROMPTS
 
+LOAD_TIMEOUT = 1800.0  # a big model on a slow disk takes many minutes, and Ollama says nothing meanwhile
+
 
 def time_model(host: str, model: ModelInfo, options: dict | None = None, runs: int = 2, timeout: float = 180.0,
                should_stop=None) -> dict:
@@ -16,11 +18,11 @@ def time_model(host: str, model: ModelInfo, options: dict | None = None, runs: i
     result = {"speed": None, "memory": None, "error": None}
     options = let_ollama_decide(host, model.name, dict(options or {}))
 
-    def ask(prompt, length):
+    def ask(prompt, length, timeout=timeout):
         return generate(host, model.name, prompt, timeout=timeout, should_stop=should_stop,
                         options={**options, "temperature": 0.2, "num_predict": length})
     try:
-        ask("Hi.", 8)  # loads the model, which doesn't count
+        ask("Hi.", 8, max(timeout, LOAD_TIMEOUT))  # loads the model, which doesn't count
     except OllamaError as e:
         result["error"] = f"warmup failed: {e}"
         return result

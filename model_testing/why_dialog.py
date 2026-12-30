@@ -53,7 +53,7 @@ class WhyDialog(Dialog):
         parts.append(("With a full context\n", "head"))
         parts.append((full_context.explain(result) + "\n", full_context.verdict(result)[1].replace("best", "ok"))
                      if result else ("Not tested with the settings in use. The timings above use short texts, so they don't show "
-                                     "whether a long chat stays quick and stable. “Test full context…” on the Tuning page does.\n", None))
+                                     "whether a long chat stays quick and stable. “Test full context…” on the Model Tuning page does.\n", None))
         parts.append(("How it answers", "head"))
         shown = app.description(name, self.draw)
         given = why.given(shown)
